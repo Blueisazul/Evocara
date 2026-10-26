@@ -6,7 +6,7 @@
 - **Estado de G35:** G35_PENDIENTE_MANUAL (TAG Git `v0.4.0` publicado en GitHub; `npm publish` y GitHub Release pendientes de ejecución manual por el propietario)
 - **Estado de G36:** BLOQUEADO POR DEPENDENCIA (A la espera de publicación efectiva de `evocara@0.4.0` en el registro público de npm)
 - **Repositorio Canónico Local:** `C:\Users\sant1\OneDrive\Documentos\ChatGPT\OpenMemory\OpenMemory`
-- **Rama Canónica:** `master` (HEAD: `98ee6f64c208a3062ddae0b9459a08a5cce605bb`)
+- **Rama Canónica:** `master` (HEAD local: `68af04cef0f3a149e175e4913f9e8a415bca1c96`; HEAD remoto `origin/master`: `98ee6f64c208a3062ddae0b9459a08a5cce605bb`)
 - **Repositorio Remoto:** `https://github.com/Blueisazul/Evocara.git`
 - **Tag Oficial de Release Verificado:** `v0.4.0` ([https://github.com/Blueisazul/Evocara/tree/v0.4.0](https://github.com/Blueisazul/Evocara/tree/v0.4.0))
 
