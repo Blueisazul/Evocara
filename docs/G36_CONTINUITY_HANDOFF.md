@@ -13,9 +13,9 @@
 
 - **Repositorio Canónico Local:** `C:\Users\sant1\OneDrive\Documentos\ChatGPT\OpenMemory\OpenMemory`
 - **Rama Local:** `master`
-- **HEAD Local:** `1f687e7a90f8dff14817e2867fd4696a0ce42971`
+- **HEAD Local:** `98ee6f64c208a3062ddae0b9459a08a5cce605bb`
 - **Remoto Canónico:** `https://github.com/Blueisazul/Evocara.git`
-- **HEAD Remoto:** `1f687e7a90f8dff14817e2867fd4696a0ce42971` (`origin/master` sincronizado)
+- **HEAD Remoto:** `98ee6f64c208a3062ddae0b9459a08a5cce605bb` (`origin/master` sincronizado)
 - **Tag Oficial de Release:** `v0.4.0` verificado remotamente en GitHub ([https://github.com/Blueisazul/Evocara/tree/v0.4.0](https://github.com/Blueisazul/Evocara/tree/v0.4.0))
 - **Artefactos Locales Protegidos e Inmutables:**
   - Tarball: `.work/artifacts/evocara-0.4.0.tgz` (SHA-256: `70f31da7e822bfa8ece60395212e009cac9d39761d02af0325d6c3ee3b8a730a`, 209,910 bytes)
