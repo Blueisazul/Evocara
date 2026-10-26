@@ -1,15 +1,15 @@
 {
   "milestone": "G36",
   "title": "Evocara v0.4.0 GA Final Closure and Adoption Validation Preflight",
-  "timestamp": "2026-10-26T13:35:00.000Z",
+  "timestamp": "2026-10-26T14:02:00.000Z",
   "status": "G35_PENDIENTE_MANUAL__G36_BLOQUEADO_POR_DEPENDENCIA",
   "repository": {
     "canonicalLocalPath": "C:\\Users\\sant1\\OneDrive\\Documentos\\ChatGPT\\OpenMemory\\OpenMemory",
     "remoteUrl": "https://github.com/Blueisazul/Evocara.git",
     "branch": "master",
-    "headCommit": "68af04cef0f3a149e175e4913f9e8a415bca1c96",
+    "headCommit": "25c3c63593b716ca7aa2e1b3cf4303197fb2f85f",
     "remoteHeadCommit": "98ee6f64c208a3062ddae0b9459a08a5cce605bb",
-    "syncStatus": "AHEAD_BY_1_DOCS_COMMIT (Local 68af04c ahead of origin/master 98ee6f6)"
+    "syncStatus": "AHEAD_BY_2_DOCS_COMMITS (Local 25c3c63 ahead of origin/master 98ee6f6)"
   },
   "gitTagStatus": {
     "tagName": "v0.4.0",
@@ -65,6 +65,8 @@
   "g36AdoptionValidationStatus": {
     "cleanRegistryInstall": "BLOCKED (evocara@0.4.0 not yet available on registry.npmjs.org)",
     "localTarballValidation": "COMPLETED (Verified in G35 via test-g35-isolated-install.js, 100% PASS)",
+    "testHarnessScript": ".work/experiments/test-g36-public-adoption.js",
+    "testHarnessStatus": "PREPARED_AND_VERIFIED (Exit code 2 at preflight check; ready to execute immediately upon npm publish)",
     "nextAction": "Owner must complete manual npm publish and GitHub Release attachment, then G36 registry installation will be executed."
   }
 }

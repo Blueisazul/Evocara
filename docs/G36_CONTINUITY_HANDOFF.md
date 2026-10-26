@@ -13,9 +13,9 @@
 
 - **Repositorio Canónico Local:** `C:\Users\sant1\OneDrive\Documentos\ChatGPT\OpenMemory\OpenMemory`
 - **Rama Local:** `master`
-- **HEAD Local:** `68af04cef0f3a149e175e4913f9e8a415bca1c96`
+- **HEAD Local:** `25c3c63593b716ca7aa2e1b3cf4303197fb2f85f`
 - **Remoto Canónico:** `https://github.com/Blueisazul/Evocara.git`
-- **HEAD Remoto:** `98ee6f64c208a3062ddae0b9459a08a5cce605bb` (`origin/master`, local por delante por 1 commit de metadatos de documentación)
+- **HEAD Remoto:** `98ee6f64c208a3062ddae0b9459a08a5cce605bb` (`origin/master`, local por delante por 2 commits de metadatos de documentación)
 - **Tag Oficial de Release:** `v0.4.0` verificado remotamente en GitHub ([https://github.com/Blueisazul/Evocara/tree/v0.4.0](https://github.com/Blueisazul/Evocara/tree/v0.4.0))
 - **Artefactos Locales Protegidos e Inmutables:**
   - Tarball: `.work/artifacts/evocara-0.4.0.tgz` (SHA-256: `70f31da7e822bfa8ece60395212e009cac9d39761d02af0325d6c3ee3b8a730a`, 209,910 bytes)
@@ -59,4 +59,4 @@ npm publish .work/artifacts/evocara-0.4.0.tgz --access public
 # Adjuntar los 3 archivos de .work/artifacts/
 ```
 
-Antigravity procederá de inmediato con la suite automatizada de adopción limpia de G36 (`npm install evocara@0.4.0`), validando la resolución pública de módulos, CLI, MCP y persistencia local sin riesgos para los consumidores locales existentes.
+Antigravity procederá de inmediato ejecutando la suite automatizada de adopción limpia de G36 (`node .work/experiments/test-g36-public-adoption.js`), validando la resolución pública de módulos, CLI, MCP y persistencia local sin riesgos para los consumidores locales existentes.

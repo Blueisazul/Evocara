@@ -6,7 +6,7 @@
 - **Estado de G35:** G35_PENDIENTE_MANUAL (TAG Git `v0.4.0` publicado en GitHub; `npm publish` y GitHub Release pendientes de ejecución manual por el propietario)
 - **Estado de G36:** BLOQUEADO POR DEPENDENCIA (A la espera de publicación efectiva de `evocara@0.4.0` en el registro público de npm)
 - **Repositorio Canónico Local:** `C:\Users\sant1\OneDrive\Documentos\ChatGPT\OpenMemory\OpenMemory`
-- **Rama Canónica:** `master` (HEAD local: `68af04cef0f3a149e175e4913f9e8a415bca1c96`; HEAD remoto `origin/master`: `98ee6f64c208a3062ddae0b9459a08a5cce605bb`)
+- **Rama Canónica:** `master` (HEAD local: `25c3c63593b716ca7aa2e1b3cf4303197fb2f85f`; HEAD remoto `origin/master`: `98ee6f64c208a3062ddae0b9459a08a5cce605bb`, local +2 commits de documentación)
 - **Repositorio Remoto:** `https://github.com/Blueisazul/Evocara.git`
 - **Tag Oficial de Release Verificado:** `v0.4.0` ([https://github.com/Blueisazul/Evocara/tree/v0.4.0](https://github.com/Blueisazul/Evocara/tree/v0.4.0))
 
@@ -50,17 +50,19 @@ En el Hito G35 se ejecutó la suite `.work/experiments/test-g35-isolated-install
 - Proporciona inicialización limpia de SQLite sin llamadas de red obligatorias ni dependencias foráneas.
 
 ### 3.2. Validación desde el Registro Público de npm (G36 - Pendiente de Publicación)
-Una vez que el propietario ejecute `npm publish`, el procedimiento automatizado de G36 ejecutará:
+Se preparó la suite automatizada `.work/experiments/test-g36-public-adoption.js`. Una vez que el propietario ejecute `npm publish`, el procedimiento ejecutará:
 ```bash
-# En un directorio temporal completamente aislado:
-npm init -y
-npm install evocara@0.4.0
+# Ejecución automatizada con un solo comando:
+node .work/experiments/test-g36-public-adoption.js
 ```
-Y evaluará los contratos de resolución desde `registry.npmjs.org`:
-1. **Puntos de entrada públicos:** `require('evocara')`, `require('evocara/storage')`, `require('evocara/mcp')`.
-2. **Ejecución CLI:** `npx evocara --version` y `npx openmemory --version`.
-3. **Persistencia entre procesos:** Escritura de un KnowledgeItem en SQLite, terminación del proceso Node.js, reapertura independiente y recuperación determinista del ítem.
-4. **Superficie MCP Curada:** Creación del servidor MCP en modo estándar y verificación de las 8 herramientas esenciales.
+El script realiza en un sandbox completamente aislado:
+1. Verificación previa de disponibilidad en `registry.npmjs.org`.
+2. `npm init -y` y `npm install evocara@0.4.0` (confirmando origen HTTP en `package-lock.json`).
+3. Comprobación de los 9 subpath exports (`evocara`, `storage`, `stage-engine`, `master-prompt`, `installer`, `plugin`, `mcp`, `cli`, `package.json`).
+4. Verificación de CLI dual (`npx evocara --help` y `npx openmemory --help`).
+5. Inicialización de servidor MCP y catálogo curado de herramientas.
+6. Validación de persistencia entre dos procesos Node.js independientes sobre SQLite.
+7. Limpieza estricta y segura del sandbox temporal.
 
 ---
 
