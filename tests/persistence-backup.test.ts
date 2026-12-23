@@ -63,12 +63,20 @@ export async function runPersistenceBackupTests() {
 
     // A2: Conservación del contenido original cuando la escritura falla
     {
-      const fileA2 = path.join(testRoot, "a2-preserved.json");
+      const dirA2 = path.join(testRoot, "a2-dir");
+      fs.mkdirSync(dirA2, { recursive: true });
+      const fileA2 = path.join(dirA2, "a2-preserved.json");
       const initialContent = JSON.stringify({ criticalState: "MUST_BE_PRESERVED", invariant: 100 });
       robustAtomicWriteFileSync(fileA2, initialContent);
       const initialHash = sha256(fs.readFileSync(fileA2, "utf-8"));
 
-      fs.chmodSync(fileA2, 0o444);
+      // On Windows, chmod 0o444 on file blocks rename overwrite; on POSIX (Linux/macOS),
+      // rename() checks parent directory write permissions, so chmod 0o555 on dirA2 blocks writes.
+      if (process.platform === "win32") {
+        fs.chmodSync(fileA2, 0o444);
+      } else {
+        fs.chmodSync(dirA2, 0o555);
+      }
 
       let failureCaught = false;
       try {
@@ -76,7 +84,11 @@ export async function runPersistenceBackupTests() {
       } catch (err: any) {
         failureCaught = true;
       } finally {
-        fs.chmodSync(fileA2, 0o666);
+        if (process.platform === "win32") {
+          fs.chmodSync(fileA2, 0o666);
+        } else {
+          fs.chmodSync(dirA2, 0o755);
+        }
       }
 
       const contentAfterFailure = fs.readFileSync(fileA2, "utf-8");
