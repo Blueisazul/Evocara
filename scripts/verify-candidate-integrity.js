@@ -20,9 +20,27 @@ const PROJECT_ROOT = path.resolve(__dirname, '..');
 
 // Known authenticated release candidate hashes & sizes
 const KNOWN_CANDIDATES = {
+  '1.0.0': {
+    version: '1.0.0',
+    tarballName: 'evocara-1.0.0.tgz',
+    packageName: 'evocara',
+    sha256: '370bcff0e9340e86cc74541448723e6bae3df2293be9be28e09e824fdd1c58fe',
+    sha512Base64: 'UzxSkcMOlcFAyg2mJ+jZRmtzSb8F8tBySAzp59JJSjXBgWhohzNG5ePVAFUjLUY/bmpgSFJDcUH3Fe27nRzxKQ==',
+    sizeBytes: 621349,
+    status: 'QUALIFIED_RELEASE_CANDIDATE',
+  },
+  '0.4.0': {
+    version: '0.4.0',
+    tarballName: 'evocara-0.4.0.tgz',
+    packageName: 'evocara',
+    sha256: '70f31da7e822bfa8ece60395212e009cac9d39761d02af0325d6c3ee3b8a730a',
+    sizeBytes: 209910,
+    status: 'PRESERVED_HISTORICAL_BASELINE',
+  },
   '0.3.15-rc2': {
     version: '0.3.15-rc2',
     tarballName: 'openmemory-0.3.15-rc2.tgz',
+    packageName: 'openmemory',
     sha256: 'a82a2a02a5db20d0d96ae8fb913c04ca937e683da870d7fdbddb06ea77f8bfc5',
     sha512Base64: 'xDAzTSQgn4DT2c1bVOud9dqKda3+TS3HzoT2Ld7PSy0KIDH9mM/uI/JkgdljDGAfn9vp9zzD40lmvFoiQ9WqUg==',
     sizeBytes: 190051,
@@ -31,6 +49,7 @@ const KNOWN_CANDIDATES = {
   '0.3.15-rc1': {
     version: '0.3.15-rc1',
     tarballName: 'openmemory-0.3.15-rc1.tgz',
+    packageName: 'openmemory',
     sha256: '8b3df7e15222cfcce93d33044efc817e2c10564aa996af389a9603b66595d716',
     sha512Base64: '8q24rROste0KEoAO39ZcFJMvzhKEFsrTOlFv0e12zI2qIh/kpVcLwYT1tEWomwSGyf4KG1N9KzUM90IJ8f9rvQ==',
     sizeBytes: 184295,
@@ -38,7 +57,9 @@ const KNOWN_CANDIDATES = {
   },
 };
 
-const INVENTORYHUB_PATH = 'C:\\Users\\sant1\\OneDrive\\Documentos\\ChatGPT\\OpenMemory\\InventoryHub';
+const INVENTORYHUB_PATH = fs.existsSync(path.resolve(PROJECT_ROOT, '..', 'InventoryHub'))
+  ? path.resolve(PROJECT_ROOT, '..', 'InventoryHub')
+  : (fs.existsSync('C:\\OpenMemory\\InventoryHub') ? 'C:\\OpenMemory\\InventoryHub' : 'C:\\Users\\sant1\\OneDrive\\Documentos\\ChatGPT\\OpenMemory\\InventoryHub');
 
 function log(msg) {
   console.log(`[RC-VERIFY] ${msg}`);
@@ -113,7 +134,11 @@ function inspectTarballArchive(tarball) {
   };
 }
 
-function verifySandboxInstall(tarball, expectedVersion) {
+function verifySandboxInstall(tarball, expectedVersion, packageName) {
+  if (!packageName) {
+    const base = path.basename(tarball);
+    packageName = base.startsWith('evocara') ? 'evocara' : 'openmemory';
+  }
   const sandbox = fs.mkdtempSync(path.join(os.tmpdir(), 'om-assurance-sandbox-'));
   try {
     const pkg = { name: 'assurance-consumer', version: '1.0.0', private: true };
@@ -121,9 +146,9 @@ function verifySandboxInstall(tarball, expectedVersion) {
 
     execSync(`npm install --silent "${tarball}"`, { cwd: sandbox, stdio: 'pipe' });
 
-    const installedPkgJson = path.join(sandbox, 'node_modules', 'openmemory', 'package.json');
+    const installedPkgJson = path.join(sandbox, 'node_modules', packageName, 'package.json');
     if (!fs.existsSync(installedPkgJson)) {
-      throw new Error('Installed package.json missing in node_modules/openmemory');
+      throw new Error(`Installed package.json missing in node_modules/${packageName}`);
     }
 
     const installedPkg = JSON.parse(fs.readFileSync(installedPkgJson, 'utf8'));
@@ -132,7 +157,7 @@ function verifySandboxInstall(tarball, expectedVersion) {
     }
 
     // Verify imported runtime APIs
-    const om = require(path.join(sandbox, 'node_modules', 'openmemory'));
+    const om = require(path.join(sandbox, 'node_modules', packageName));
     const requiredExports = [
       'StorageEngine',
       'SQLiteLifecycleManager',
@@ -185,8 +210,8 @@ function verifyInventoryHubUntouched() {
   }
   const pkgPath = path.join(INVENTORYHUB_PATH, 'package.json');
   const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
-  const dep = pkg.dependencies && pkg.dependencies.openmemory;
-  const isUntouched = dep && dep.includes('openmemory-0.3.14-rc4.tgz');
+  const dep = (pkg.dependencies && (pkg.dependencies.evocara || pkg.dependencies.openmemory)) || '';
+  const isUntouched = dep && (dep.includes('evocara-0.4.0.tgz') || dep.includes('openmemory-0.3.14-rc4.tgz'));
 
   // Run read-only consumer acceptance tests
   let testsPass = false;
@@ -281,7 +306,7 @@ function main(cliOpts = parseCliArgs()) {
   log('Executing isolated sandbox installation and runtime API verification...');
   let sandboxRes = { sandboxSuccess: false };
   try {
-    sandboxRes = verifySandboxInstall(tarballPath, expectedVersion);
+    sandboxRes = verifySandboxInstall(tarballPath, expectedVersion, expectedRecord && expectedRecord.packageName);
     log(`Sandbox Install: ${sandboxRes.sandboxSuccess ? 'SUCCESS' : 'FAIL'}`);
     log(`Runtime APIs:    VERIFIED (${sandboxRes.installedVersion})`);
   } catch (sErr) {

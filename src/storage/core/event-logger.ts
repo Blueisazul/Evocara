@@ -14,6 +14,15 @@ export interface EventLogIntegrityAudit {
   validLines: number;
   corruptLines: number;
   corruptLineNumbers: number[];
+  sizeBytes: number;
+  essentialEventsCount: number;
+  transientEventsCount: number;
+  metaEventsCount: number;
+  exceedsRetentionSize: boolean;
+  exceedsRetentionEvents: boolean;
+  staleTempFilesCount: number;
+  quarantinedFilesCount: number;
+  archiveFilesCount: number;
 }
 
 export interface EventLogRepairResult {
@@ -29,6 +38,11 @@ export interface EventRetentionPolicy {
   preserveEssentialEvents: boolean;
   essentialEventTypes: string[];
   archiveDir?: string;
+  telemetryEnabled?: boolean;
+}
+
+export interface EventCompactionOptions extends Partial<EventRetentionPolicy> {
+  force?: boolean;
 }
 
 export interface EventCompactionResult {
@@ -49,7 +63,13 @@ export interface EventRotationResult {
   reason?: string;
 }
 
-export const DEFAULT_ESSENTIAL_EVENT_TYPES: string[] = [
+export const TELEMETRY_META_EVENT_TYPES: string[] = [
+  "logs.compacted",
+  "logs.rotated",
+  "logs.repaired",
+];
+
+export const DOMAIN_ESSENTIAL_EVENT_TYPES: string[] = [
   "adr.created",
   "adr.saved",
   "adr.superseded",
@@ -64,9 +84,16 @@ export const DEFAULT_ESSENTIAL_EVENT_TYPES: string[] = [
   "session.compacted",
   "backup.created",
   "backup.restored",
-  "logs.compacted",
-  "logs.rotated",
-  "logs.repaired",
+  "workstream.initialized",
+  "workstream.updated",
+  "workstream.task_completed",
+  "workstream.task_superseded",
+  "workstream.handoff_projected",
+];
+
+export const DEFAULT_ESSENTIAL_EVENT_TYPES: string[] = [
+  ...DOMAIN_ESSENTIAL_EVENT_TYPES,
+  ...TELEMETRY_META_EVENT_TYPES,
 ];
 
 export const DEFAULT_EVENT_RETENTION_POLICY: EventRetentionPolicy = {
@@ -75,44 +102,110 @@ export const DEFAULT_EVENT_RETENTION_POLICY: EventRetentionPolicy = {
   maxArchiveFiles: 3,
   preserveEssentialEvents: true,
   essentialEventTypes: [...DEFAULT_ESSENTIAL_EVENT_TYPES],
+  telemetryEnabled: true,
 };
 
 export class EventLogger {
   private logsDir: string;
+  private policyFilePath: string;
   private retentionPolicy: EventRetentionPolicy;
 
   constructor(logsDir: string, policy?: Partial<EventRetentionPolicy>) {
     this.logsDir = logsDir;
+    this.policyFilePath = path.join(this.logsDir, "policy.json");
+
+    const persisted = this.loadPersistedPolicy();
     this.retentionPolicy = this.sanitizePolicy({
       ...DEFAULT_EVENT_RETENTION_POLICY,
-      ...policy,
+      ...(persisted || {}),
+      ...(policy || {}),
     });
+  }
+
+  private loadPersistedPolicy(): Partial<EventRetentionPolicy> | null {
+    try {
+      if (fs.existsSync(this.policyFilePath)) {
+        const raw = fs.readFileSync(this.policyFilePath, "utf-8");
+        return JSON.parse(raw);
+      }
+    } catch (_) { }
+    return null;
+  }
+
+  private persistPolicy(): void {
+    try {
+      this.ensureLogsDir();
+      const tmpPath = path.join(
+        this.logsDir,
+        `.policy.${Date.now()}.${Math.random().toString(36).substring(2, 6)}.tmp`
+      );
+      const payload = JSON.stringify(this.retentionPolicy, null, 2);
+      const fd = fs.openSync(tmpPath, "w");
+      try {
+        fs.writeFileSync(fd, payload, "utf-8");
+        fs.fsyncSync(fd);
+      } finally {
+        fs.closeSync(fd);
+      }
+      fs.renameSync(tmpPath, this.policyFilePath);
+    } catch (_) { }
   }
 
   private sanitizePolicy(policy?: Partial<EventRetentionPolicy>): EventRetentionPolicy {
     const current = this.retentionPolicy || DEFAULT_EVENT_RETENTION_POLICY;
     const base = { ...DEFAULT_EVENT_RETENTION_POLICY, ...current, ...policy };
     return {
-      maxEvents: typeof base.maxEvents === "number" && base.maxEvents > 0 ? Math.floor(base.maxEvents) : DEFAULT_EVENT_RETENTION_POLICY.maxEvents,
-      maxSizeBytes: typeof base.maxSizeBytes === "number" && base.maxSizeBytes >= 1024 ? Math.floor(base.maxSizeBytes) : DEFAULT_EVENT_RETENTION_POLICY.maxSizeBytes,
-      archiveDir: typeof base.archiveDir === "string" && base.archiveDir.trim() ? base.archiveDir.trim() : this.logsDir,
-      maxArchiveFiles: typeof base.maxArchiveFiles === "number" ? Math.max(0, Math.floor(base.maxArchiveFiles)) : DEFAULT_EVENT_RETENTION_POLICY.maxArchiveFiles,
+      maxEvents:
+        typeof base.maxEvents === "number" && base.maxEvents > 0
+          ? Math.floor(base.maxEvents)
+          : DEFAULT_EVENT_RETENTION_POLICY.maxEvents,
+      maxSizeBytes:
+        typeof base.maxSizeBytes === "number" && base.maxSizeBytes >= 1024
+          ? Math.floor(base.maxSizeBytes)
+          : DEFAULT_EVENT_RETENTION_POLICY.maxSizeBytes,
+      archiveDir:
+        typeof base.archiveDir === "string" && base.archiveDir.trim()
+          ? base.archiveDir.trim()
+          : this.logsDir,
+      maxArchiveFiles:
+        typeof base.maxArchiveFiles === "number"
+          ? Math.max(0, Math.floor(base.maxArchiveFiles))
+          : DEFAULT_EVENT_RETENTION_POLICY.maxArchiveFiles,
       preserveEssentialEvents: base.preserveEssentialEvents !== false,
-      essentialEventTypes: Array.isArray(base.essentialEventTypes) && base.essentialEventTypes.length > 0
-        ? [...new Set(base.essentialEventTypes.filter((t) => typeof t === "string" && t.trim()))]
-        : [...DEFAULT_ESSENTIAL_EVENT_TYPES],
+      essentialEventTypes:
+        Array.isArray(base.essentialEventTypes) && base.essentialEventTypes.length > 0
+          ? [...new Set(base.essentialEventTypes.filter((t) => typeof t === "string" && t.trim()))]
+          : [...DEFAULT_ESSENTIAL_EVENT_TYPES],
+      telemetryEnabled: base.telemetryEnabled !== false,
     };
   }
 
-  public getRetentionPolicy(): EventRetentionPolicy {
+  public getRetentionPolicy(): EventRetentionPolicy & { isPersisted: boolean } {
+    const persisted = this.loadPersistedPolicy();
+    if (persisted) {
+      this.retentionPolicy = this.sanitizePolicy(persisted);
+    } else if (!fs.existsSync(this.policyFilePath)) {
+      this.retentionPolicy = { ...DEFAULT_EVENT_RETENTION_POLICY };
+    }
     return {
       ...this.retentionPolicy,
       essentialEventTypes: [...this.retentionPolicy.essentialEventTypes],
+      isPersisted: fs.existsSync(this.policyFilePath),
     };
   }
 
   public setRetentionPolicy(policy: Partial<EventRetentionPolicy>): void {
     this.retentionPolicy = this.sanitizePolicy(policy);
+    this.persistPolicy();
+  }
+
+  public resetRetentionPolicy(): void {
+    this.retentionPolicy = { ...DEFAULT_EVENT_RETENTION_POLICY };
+    try {
+      if (fs.existsSync(this.policyFilePath)) {
+        fs.unlinkSync(this.policyFilePath);
+      }
+    } catch (_) { }
   }
 
   private ensureLogsDir(): void {
@@ -131,15 +224,22 @@ export class EventLogger {
       let cleaned = 0;
       const now = Date.now();
       for (const f of files) {
-        if (f.endsWith(".tmp") && (f.startsWith("events.") || f.startsWith("compact."))) {
+        if (
+          f.endsWith(".tmp") &&
+          (f.startsWith("events.") ||
+            f.startsWith("compact.") ||
+            f.startsWith(".policy.") ||
+            f.startsWith(".quarantine.") ||
+            f.startsWith(".repair."))
+        ) {
           const fullPath = path.join(this.logsDir, f);
           try {
             const stat = fs.statSync(fullPath);
-            if (maxAgeMs <= 0 || (now - stat.mtimeMs) >= maxAgeMs) {
+            if (maxAgeMs <= 0 || now - stat.mtimeMs >= maxAgeMs) {
               fs.unlinkSync(fullPath);
               cleaned++;
             }
-          } catch (_) {}
+          } catch (_) { }
         }
       }
       return cleaned;
@@ -148,15 +248,81 @@ export class EventLogger {
     }
   }
 
+  public countStaleTempFiles(maxAgeMs: number = 0): number {
+    try {
+      if (!fs.existsSync(this.logsDir)) return 0;
+      const files = fs.readdirSync(this.logsDir);
+      const now = Date.now();
+      let count = 0;
+      for (const f of files) {
+        if (
+          f.endsWith(".tmp") &&
+          (f.startsWith("events.") ||
+            f.startsWith("compact.") ||
+            f.startsWith(".policy.") ||
+            f.startsWith(".quarantine.") ||
+            f.startsWith(".repair."))
+        ) {
+          if (maxAgeMs <= 0) {
+            count++;
+          } else {
+            try {
+              const stat = fs.statSync(path.join(this.logsDir, f));
+              if (now - stat.mtimeMs >= maxAgeMs) count++;
+            } catch (_) { }
+          }
+        }
+      }
+      return count;
+    } catch (_) {
+      return 0;
+    }
+  }
+
+  public countQuarantinedFiles(): number {
+    try {
+      if (!fs.existsSync(this.logsDir)) return 0;
+      return fs
+        .readdirSync(this.logsDir)
+        .filter((f) => f.startsWith("events.corrupt.") && f.endsWith(".jsonl")).length;
+    } catch (_) {
+      return 0;
+    }
+  }
+
+  public countArchiveFiles(): number {
+    try {
+      if (!fs.existsSync(this.logsDir)) return 0;
+      return fs
+        .readdirSync(this.logsDir)
+        .filter(
+          (f) =>
+            (f.startsWith("events.archive.") ||
+              (f.startsWith("events.") && !f.startsWith("events.corrupt."))) &&
+            f.endsWith(".jsonl") &&
+            f !== "events.jsonl"
+        ).length;
+    } catch (_) {
+      return 0;
+    }
+  }
+
   /**
    * Enforces retention limit on archived snapshot files.
+   * Strictly ignores events.corrupt.* quarantine files so forensic evidence is never pruned.
    */
   private enforceMaxArchives(dir: string, maxArchives: number): void {
     try {
       if (!fs.existsSync(dir)) return;
       const files = fs
         .readdirSync(dir)
-        .filter((f) => (f.startsWith("events.archive.") || f.startsWith("events.")) && f.endsWith(".jsonl") && f !== "events.jsonl")
+        .filter(
+          (f) =>
+            (f.startsWith("events.archive.") ||
+              (f.startsWith("events.") && !f.startsWith("events.corrupt."))) &&
+            f.endsWith(".jsonl") &&
+            f !== "events.jsonl"
+        )
         .map((f) => ({
           name: f,
           path: path.join(dir, f),
@@ -165,16 +331,16 @@ export class EventLogger {
         .sort((a, b) => b.time - a.time);
 
       if (maxArchives <= 0 || !Number.isFinite(maxArchives)) {
-        return; // 0 or non-positive indicates unlimited archive preservation (no deletion)
+        return; // unlimited archive preservation
       }
       if (files.length > maxArchives) {
         for (let i = maxArchives; i < files.length; i++) {
           try {
             fs.unlinkSync(files[i].path);
-          } catch (_) {}
+          } catch (_) { }
         }
       }
-    } catch (_) {}
+    } catch (_) { }
   }
 
   public internalAppendEventEntry(entry: LogEventEntry): void {
@@ -243,25 +409,26 @@ export class EventLogger {
   }
 
   /**
-   * Deterministic Event Compaction Engine (G19 Operational Durability)
+   * Deterministic Event Compaction Engine (G19/G38 Operational Durability & Hardening)
    *
    * Enforces retention policy based on both maxSizeBytes and maxEvents.
-   * Preserves essential audit trail events (ADRs, Knowledge changes, Backups, Sessions, Compactions)
-   * while pruning high-frequency transient telemetry.
+   * Preserves 100% of domain essential audit trail events (ADRs, Knowledge changes, Backups, Sessions, Stages)
+   * while bounding telemetry meta-events and pruning high-frequency transient telemetry.
    * Interruption-safe via temporary staging file, fsync, and atomic rename.
    */
-  public compactEventLogs(policyOverride?: Partial<EventRetentionPolicy>): EventCompactionResult {
+  public compactEventLogs(options?: EventCompactionOptions): EventCompactionResult {
     try {
       this.ensureLogsDir();
       this.cleanStaleTempFiles();
 
       const policy: EventRetentionPolicy = {
         ...this.retentionPolicy,
-        ...policyOverride,
-        essentialEventTypes: policyOverride?.essentialEventTypes
-          ? [...policyOverride.essentialEventTypes]
+        ...options,
+        essentialEventTypes: options?.essentialEventTypes
+          ? [...options.essentialEventTypes]
           : [...this.retentionPolicy.essentialEventTypes],
       };
+      const force = options?.force === true;
 
       const eventLogFile = path.join(this.logsDir, "events.jsonl");
       if (!fs.existsSync(eventLogFile)) {
@@ -288,10 +455,23 @@ export class EventLogger {
       const lines = rawContent.split("\n").map((l) => l.trim()).filter(Boolean);
       const totalEvents = lines.length;
 
+      if (totalEvents === 0) {
+        return {
+          compacted: false,
+          eventsBefore: 0,
+          eventsAfter: 0,
+          sizeBeforeBytes: statBefore.size,
+          sizeAfterBytes: statBefore.size,
+          essentialPreserved: 0,
+          prunedEvents: 0,
+          reason: "Log file is empty",
+        };
+      }
+
       const exceedsSize = statBefore.size >= policy.maxSizeBytes;
       const exceedsCount = totalEvents >= policy.maxEvents;
 
-      if (!exceedsSize && !exceedsCount) {
+      if (!force && !exceedsSize && !exceedsCount) {
         return {
           compacted: false,
           eventsBefore: totalEvents,
@@ -309,30 +489,40 @@ export class EventLogger {
         try {
           const entry = JSON.parse(line) as LogEventEntry;
           parsedEntries.push({ raw: line, entry });
-        } catch (_) {}
+        } catch (_) { }
       }
 
-      // Partition into essential audit events and standard telemetry events
-      const essentialEntries: { raw: string; entry: LogEventEntry }[] = [];
-      const standardEntries: { raw: string; entry: LogEventEntry }[] = [];
+      // Partition into:
+      // 1. Domain essential audit events (ADRs, Knowledge changes, Backups, Sessions, Stages) -> 100% kept
+      // 2. Lifecycle meta-events (logs.compacted, logs.rotated, logs.repaired) -> bounded recent window
+      // 3. Transient standard telemetry events -> bounded recent window
+      const domainEssential: { raw: string; entry: LogEventEntry }[] = [];
+      const lifecycleMeta: { raw: string; entry: LogEventEntry }[] = [];
+      const standardEvents: { raw: string; entry: LogEventEntry }[] = [];
 
       for (const item of parsedEntries) {
-        const isEssential =
-          policy.preserveEssentialEvents &&
-          policy.essentialEventTypes.includes(item.entry.eventType);
-        if (isEssential) {
-          essentialEntries.push(item);
+        const evType = item.entry.eventType;
+        if (policy.preserveEssentialEvents && policy.essentialEventTypes.includes(evType)) {
+          if (TELEMETRY_META_EVENT_TYPES.includes(evType)) {
+            lifecycleMeta.push(item);
+          } else {
+            domainEssential.push(item);
+          }
         } else {
-          standardEntries.push(item);
+          standardEvents.push(item);
         }
       }
 
+      // Retain a bounded operational window of lifecycle meta-events
+      const allowedMetaCount = Math.max(5, policy.maxArchiveFiles * 2);
+      const keptMeta = lifecycleMeta.slice(-allowedMetaCount);
+
       // Retain recent window of standard events (up to half of maxEvents)
       const allowedStandardCount = Math.max(5, Math.floor(policy.maxEvents / 2));
-      const keptStandard = standardEntries.slice(-allowedStandardCount);
+      const keptStandard = standardEvents.slice(-allowedStandardCount);
 
       // Recombine preserving chronological ordering
-      const combined = [...essentialEntries, ...keptStandard].sort((a, b) => {
+      const combined = [...domainEssential, ...keptMeta, ...keptStandard].sort((a, b) => {
         return (a.entry.timestamp || "").localeCompare(b.entry.timestamp || "");
       });
 
@@ -364,6 +554,7 @@ export class EventLogger {
       fs.renameSync(tempPath, eventLogFile);
 
       // Append auditable logs.compacted entry
+      const totalEssentialPreserved = domainEssential.length + keptMeta.length;
       const compactionAuditEntry: LogEventEntry = {
         timestamp: new Date().toISOString(),
         eventType: "logs.compacted",
@@ -373,8 +564,9 @@ export class EventLogger {
           eventsAfter: combined.length + 1,
           sizeBeforeBytes: statBefore.size,
           sizeAfterBytes: fs.statSync(eventLogFile).size,
-          essentialPreserved: essentialEntries.length,
+          essentialPreserved: totalEssentialPreserved,
           prunedEvents: totalEvents - combined.length,
+          forced: force,
           timestamp: new Date().toISOString(),
         },
       };
@@ -388,7 +580,7 @@ export class EventLogger {
         eventsAfter: combined.length + 1,
         sizeBeforeBytes: statBefore.size,
         sizeAfterBytes: statAfter.size,
-        essentialPreserved: essentialEntries.length,
+        essentialPreserved: totalEssentialPreserved,
         prunedEvents: totalEvents - combined.length,
         archivedFile: archiveName,
       };
@@ -415,11 +607,19 @@ export class EventLogger {
     maxArchiveFiles?: number
   ): void {
     try {
+      if (this.retentionPolicy.telemetryEnabled === false) {
+        const isEssential = this.retentionPolicy.essentialEventTypes.includes(eventType);
+        if (!isEssential) {
+          return;
+        }
+      }
+
       this.ensureLogsDir();
       const eventLogFile = path.join(this.logsDir, "events.jsonl");
 
       const thresholdSize = maxSizeBytes || this.retentionPolicy.maxSizeBytes;
       const thresholdArchives = maxArchiveFiles || this.retentionPolicy.maxArchiveFiles;
+      const thresholdEvents = this.retentionPolicy.maxEvents;
 
       if (fs.existsSync(eventLogFile)) {
         const stat = fs.statSync(eventLogFile);
@@ -464,7 +664,13 @@ export class EventLogger {
         if (fs.existsSync(this.logsDir)) {
           const archiveFiles = fs
             .readdirSync(this.logsDir)
-            .filter((f) => (f.startsWith("events.archive.") || f.startsWith("events.")) && f.endsWith(".jsonl") && f !== "events.jsonl")
+            .filter(
+              (f) =>
+                (f.startsWith("events.archive.") ||
+                  (f.startsWith("events.") && !f.startsWith("events.corrupt."))) &&
+                f.endsWith(".jsonl") &&
+                f !== "events.jsonl"
+            )
             .map((f) => ({
               path: path.join(this.logsDir, f),
               time: fs.statSync(path.join(this.logsDir, f)).mtimeMs,
@@ -474,7 +680,7 @@ export class EventLogger {
             filesToRead.push(af.path);
           }
         }
-      } catch (_) {}
+      } catch (_) { }
     }
 
     const activeLogFile = path.join(this.logsDir, "events.jsonl");
@@ -496,9 +702,9 @@ export class EventLogger {
             if (filter?.sessionId && entry.sessionId !== filter.sessionId) continue;
             if (filter?.sinceTimestamp && (entry.timestamp || "") < filter.sinceTimestamp) continue;
             events.push(entry);
-          } catch (_) {}
+          } catch (_) { }
         }
-      } catch (_) {}
+      } catch (_) { }
     }
 
     if (filter?.limit && filter.limit > 0) {
@@ -508,17 +714,40 @@ export class EventLogger {
   }
 
   /**
-   * Audit event log integrity and detect torn writes / malformed lines (G7 Observability).
+   * Audit event log integrity, size metrics, and detect torn writes / malformed lines (G7/G38 Observability).
    */
   public auditEventLogIntegrity(): EventLogIntegrityAudit {
     const eventLogFile = path.join(this.logsDir, "events.jsonl");
+    const staleTemp = this.countStaleTempFiles(0);
+    const quarantined = this.countQuarantinedFiles();
+    const archives = this.countArchiveFiles();
+
     if (!fs.existsSync(eventLogFile)) {
-      return { totalLines: 0, validLines: 0, corruptLines: 0, corruptLineNumbers: [] };
+      return {
+        totalLines: 0,
+        validLines: 0,
+        corruptLines: 0,
+        corruptLineNumbers: [],
+        sizeBytes: 0,
+        essentialEventsCount: 0,
+        transientEventsCount: 0,
+        metaEventsCount: 0,
+        exceedsRetentionSize: false,
+        exceedsRetentionEvents: false,
+        staleTempFilesCount: staleTemp,
+        quarantinedFilesCount: quarantined,
+        archiveFilesCount: archives,
+      };
     }
+
+    const stat = fs.statSync(eventLogFile);
     const content = fs.readFileSync(eventLogFile, "utf-8");
     const rawLines = content.split("\n");
     let totalLines = 0;
     let validLines = 0;
+    let essentialEventsCount = 0;
+    let transientEventsCount = 0;
+    let metaEventsCount = 0;
     const corruptLineNumbers: number[] = [];
 
     for (let i = 0; i < rawLines.length; i++) {
@@ -526,8 +755,17 @@ export class EventLogger {
       if (!line) continue;
       totalLines++;
       try {
-        JSON.parse(line);
+        const entry = JSON.parse(line) as LogEventEntry;
         validLines++;
+        const evType = entry.eventType || "";
+        if (TELEMETRY_META_EVENT_TYPES.includes(evType)) {
+          metaEventsCount++;
+        }
+        if (this.retentionPolicy.essentialEventTypes.includes(evType)) {
+          essentialEventsCount++;
+        } else {
+          transientEventsCount++;
+        }
       } catch (_) {
         corruptLineNumbers.push(i + 1);
       }
@@ -538,11 +776,20 @@ export class EventLogger {
       validLines,
       corruptLines: corruptLineNumbers.length,
       corruptLineNumbers,
+      sizeBytes: stat.size,
+      essentialEventsCount,
+      transientEventsCount,
+      metaEventsCount,
+      exceedsRetentionSize: stat.size >= this.retentionPolicy.maxSizeBytes,
+      exceedsRetentionEvents: validLines >= this.retentionPolicy.maxEvents,
+      staleTempFilesCount: staleTemp,
+      quarantinedFilesCount: quarantined,
+      archiveFilesCount: archives,
     };
   }
 
   /**
-   * Safely isolate and repair torn/corrupted log entries to quarantine file (G7 Resilience).
+   * Safely isolate and repair torn/corrupted log entries to quarantine file with atomic fsync writes (G7/G38 Resilience).
    */
   public repairEventLog(): EventLogRepairResult {
     const audit = this.auditEventLogIntegrity();
@@ -571,8 +818,28 @@ export class EventLogger {
     const quarantineFileName = `events.corrupt.${ts}.jsonl`;
     const quarantinePath = path.join(this.logsDir, quarantineFileName);
 
-    fs.writeFileSync(quarantinePath, corruptLines.join("\n") + "\n", "utf-8");
-    fs.writeFileSync(eventLogFile, validLines.length > 0 ? validLines.join("\n") + "\n" : "", "utf-8");
+    // Atomic write quarantine file with fsync
+    const qTmpPath = path.join(this.logsDir, `.quarantine.${ts}.tmp`);
+    const qFd = fs.openSync(qTmpPath, "w");
+    try {
+      fs.writeFileSync(qFd, corruptLines.join("\n") + "\n", "utf-8");
+      fs.fsyncSync(qFd);
+    } finally {
+      fs.closeSync(qFd);
+    }
+    fs.renameSync(qTmpPath, quarantinePath);
+
+    // Atomic write repaired active log with fsync
+    const rTmpPath = path.join(this.logsDir, `.repair.${ts}.tmp`);
+    const rFd = fs.openSync(rTmpPath, "w");
+    try {
+      const repairedBody = validLines.length > 0 ? validLines.join("\n") + "\n" : "";
+      fs.writeFileSync(rFd, repairedBody, "utf-8");
+      fs.fsyncSync(rFd);
+    } finally {
+      fs.closeSync(rFd);
+    }
+    fs.renameSync(rTmpPath, eventLogFile);
 
     this.internalAppendEventEntry({
       timestamp: new Date().toISOString(),

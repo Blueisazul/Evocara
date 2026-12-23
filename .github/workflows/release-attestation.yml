@@ -1,0 +1,131 @@
+name: Release Attestation & Provenance Pipeline
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      candidate_tag:
+        description: 'Candidate version tag (e.g. v1.0.0)'
+        required: true
+        default: 'v1.0.0'
+
+permissions:
+  contents: read
+  id-token: write
+  attestations: write
+
+concurrency:
+  group: release-attestation-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-and-attest:
+    name: Build, Verify, Sign & Attest Release Candidate
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout Canonical Source
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Validate Candidate Identity Against Tag
+        run: |
+          EXPECTED_TAG="${{ github.event.inputs.candidate_tag || github.ref_name }}"
+          PKG_VERSION="v$(node -p "require('./package.json').version")"
+          echo "Comparing trigger tag ($EXPECTED_TAG) against package.json ($PKG_VERSION)"
+          if [ "$EXPECTED_TAG" != "$PKG_VERSION" ]; then
+            echo "ERROR: Version mismatch! Tag is $EXPECTED_TAG but package.json declares $PKG_VERSION"
+            exit 1
+          fi
+
+      - name: Setup Node.js Runtime
+        uses: actions/setup-node@39370e3970a6d050c480ffad4ff0ed4d3fdee5a1 # v4.1.0
+        with:
+          node-version: '22.15.0'
+          cache: 'npm'
+
+      - name: Install Pinned Dependencies
+        run: npm ci
+
+      - name: Compile TypeScript Core
+        run: npm run build
+
+      - name: Execute Canonical Test Suites (tests/*.test.ts)
+        run: npm test
+
+      - name: Production Dependency Security Audit
+        run: npm audit --omit=dev
+
+      - name: Pack Production Tarball
+        run: |
+          mkdir -p .work/artifacts
+          TAR_NAME=$(npm pack --pack-destination=.work/artifacts)
+          echo "PACKED_TARBALL=.work/artifacts/$TAR_NAME" >> $GITHUB_ENV
+          echo "Calculated Tarball: .work/artifacts/$TAR_NAME"
+
+      - name: Verify Release Artifact Integrity & Tar-Slip Defenses
+        run: |
+          node scripts/verify-candidate-integrity.js "${{ env.PACKED_TARBALL }}"
+
+      - name: Generate Cryptographic Checksums Manifest
+        run: |
+          cd .work/artifacts
+          sha256sum $(basename "${{ env.PACKED_TARBALL }}") > SHA256SUMS
+          sha512sum $(basename "${{ env.PACKED_TARBALL }}") > SHA512SUMS
+          cat SHA256SUMS
+
+      - name: Verify Checksum Integrity
+        run: |
+          cd .work/artifacts
+          sha256sum -c SHA256SUMS
+          sha512sum -c SHA512SUMS
+
+      - name: Setup Cosign (Sigstore)
+        uses: sigstore/cosign-installer@d7d6bc7722e3dedc6edbc0ea725da64360619d5b # v3.8.1
+
+      - name: Sign Release Tarball with Keyless Cosign (OIDC)
+        run: |
+          cosign sign-blob \
+            --yes \
+            --output-signature "${{ env.PACKED_TARBALL }}.sig" \
+            --output-certificate "${{ env.PACKED_TARBALL }}.pem" \
+            "${{ env.PACKED_TARBALL }}"
+
+      - name: Verify Keyless Signature via Fulcio/Rekor
+        run: |
+          cosign verify-blob \
+            --certificate-identity-regexp "^https://github.com/${{ github.repository }}/" \
+            --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
+            --signature "${{ env.PACKED_TARBALL }}.sig" \
+            --certificate "${{ env.PACKED_TARBALL }}.pem" \
+            "${{ env.PACKED_TARBALL }}"
+
+      - name: Generate SLSA Build Provenance Attestation (SLSA Level 3)
+        uses: actions/attest-build-provenance@c074443f1a5fb4aee83934748f6a27a70248e66b # v2.2.3
+        with:
+          subject-path: '${{ env.PACKED_TARBALL }}'
+
+      - name: Verify SLSA Provenance Attestation via GitHub CLI
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh attestation verify "${{ env.PACKED_TARBALL }}" \
+            --repo "${{ github.repository }}" \
+            --signer-workflow ".github/workflows/release-attestation.yml"
+
+      - name: Upload Verified Release Artifacts & Cryptographic Proofs
+        uses: actions/upload-artifact@65c4c4a1ddee5b72f698fdd19549f0f0fb45cf08 # v4.6.0
+        with:
+          name: evocara-verified-release
+          path: |
+            .work/artifacts/*.tgz
+            .work/artifacts/*.sig
+            .work/artifacts/*.pem
+            .work/artifacts/SHA256SUMS
+            .work/artifacts/SHA512SUMS
+          retention-days: 90

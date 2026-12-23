@@ -54,6 +54,8 @@ export class BackupManager {
   private backupsDir: string;
   private openmemoryDir: string;
   private adrsDir: string;
+  private knowledgeDir: string;
+  private researchesDir: string;
   private manifestPath: string;
   private projectStatePath: string;
   private handoffPath: string;
@@ -65,6 +67,8 @@ export class BackupManager {
       backupsDir: string;
       openmemoryDir: string;
       adrsDir: string;
+      knowledgeDir?: string;
+      researchesDir?: string;
       manifestPath: string;
       projectStatePath: string;
       handoffPath: string;
@@ -75,6 +79,8 @@ export class BackupManager {
     this.backupsDir = paths.backupsDir;
     this.openmemoryDir = paths.openmemoryDir;
     this.adrsDir = paths.adrsDir;
+    this.knowledgeDir = paths.knowledgeDir || path.join(this.openmemoryDir, "knowledge");
+    this.researchesDir = paths.researchesDir || path.join(this.openmemoryDir, "knowledge", "researches");
     this.manifestPath = paths.manifestPath;
     this.projectStatePath = paths.projectStatePath;
     this.handoffPath = paths.handoffPath;
@@ -269,12 +275,9 @@ export class BackupManager {
     fs.mkdirSync(targetDir, { recursive: true });
 
     let filesCount = 0;
-    const stageStatePath = path.join(this.openmemoryDir, "stage-state.json");
-
     const coreFiles = [
       { name: "openmemory.json", path: this.manifestPath },
       { name: "project-state.json", path: this.projectStatePath },
-      { name: "stage-state.json", path: stageStatePath },
       { name: "handoff.md", path: this.handoffPath },
     ];
 
@@ -306,6 +309,50 @@ export class BackupManager {
           const content = fs.readFileSync(dest);
           filesManifest.push({
             name: `adrs/${adrFile}`,
+            sha256: crypto.createHash("sha256").update(content).digest("hex"),
+            size: content.length,
+          });
+        }
+      }
+    }
+
+    if (this.researchesDir && fs.existsSync(this.researchesDir)) {
+      const researchFiles = fs.readdirSync(this.researchesDir).filter((f) => f.endsWith(".json"));
+      if (researchFiles.length > 0) {
+        const researchTargetDir = path.join(targetDir, "researches");
+        fs.mkdirSync(researchTargetDir, { recursive: true });
+        for (const rFile of researchFiles) {
+          const dest = path.join(researchTargetDir, rFile);
+          fs.copyFileSync(path.join(this.researchesDir, rFile), dest);
+          filesCount++;
+          const content = fs.readFileSync(dest);
+          filesManifest.push({
+            name: `researches/${rFile}`,
+            sha256: crypto.createHash("sha256").update(content).digest("hex"),
+            size: content.length,
+          });
+        }
+      }
+    }
+
+    // Include standalone .openmemory/knowledge/*.json files (GAP-BKUP-01 / AE-002 Phase D)
+    if (this.knowledgeDir && fs.existsSync(this.knowledgeDir)) {
+      const standaloneKnowledgeFiles = fs
+        .readdirSync(this.knowledgeDir, { withFileTypes: true })
+        .filter((entry) => entry.isFile() && entry.name.endsWith(".json"))
+        .map((entry) => entry.name)
+        .sort((a, b) => a.localeCompare(b));
+      if (standaloneKnowledgeFiles.length > 0) {
+        const knowledgeTargetDir = path.join(targetDir, "knowledge");
+        fs.mkdirSync(knowledgeTargetDir, { recursive: true });
+        for (const kFile of standaloneKnowledgeFiles) {
+          assertSecureFileName(this.knowledgeDir, kFile);
+          const dest = path.join(knowledgeTargetDir, kFile);
+          fs.copyFileSync(path.join(this.knowledgeDir, kFile), dest);
+          filesCount++;
+          const content = fs.readFileSync(dest);
+          filesManifest.push({
+            name: `knowledge/${kFile}`,
             sha256: crypto.createHash("sha256").update(content).digest("hex"),
             size: content.length,
           });
@@ -447,12 +494,9 @@ export class BackupManager {
     }
 
     const candidates: CandidateFile[] = [];
-    const stageStatePath = path.join(this.openmemoryDir, "stage-state.json");
-
     const coreFiles = [
       { name: "openmemory.json", path: this.manifestPath },
       { name: "project-state.json", path: this.projectStatePath },
-      { name: "stage-state.json", path: stageStatePath },
       { name: "handoff.md", path: this.handoffPath },
     ];
 
@@ -511,6 +555,75 @@ export class BackupManager {
       }
     }
 
+    // Collect Researches (DEBT-BKUP-01)
+    const researchSrcDir = path.join(backupDir, "researches");
+    if (this.researchesDir && fs.existsSync(researchSrcDir)) {
+      const researchFiles = fs.readdirSync(researchSrcDir).filter((f) => f.endsWith(".json"));
+      for (const rFile of researchFiles) {
+        assertSecureFileName(this.researchesDir, rFile);
+        const srcPath = path.join(researchSrcDir, rFile);
+        const content = fs.readFileSync(srcPath, "utf-8");
+        // Validate JSON integrity
+        try {
+          JSON.parse(content);
+        } catch (err: any) {
+          throw new Error(`Restore pre-flight check failed on 'researches/${rFile}': Invalid JSON content (${err.message})`);
+        }
+        const hash = this.sha256(content);
+        if (manifestHashMap && manifestHashMap.has(`researches/${rFile}`)) {
+          const expectedHash = manifestHashMap.get(`researches/${rFile}`);
+          if (expectedHash !== hash) {
+            throw new Error(`SHA-256 integrity mismatch on 'researches/${rFile}' (expected ${expectedHash}, got ${hash})`);
+          }
+        }
+        candidates.push({
+          name: `researches/${rFile}`,
+          sourcePath: srcPath,
+          destinationPath: path.join(this.researchesDir, rFile),
+          content,
+          hash,
+        });
+      }
+    }
+
+    // Collect Standalone Knowledge Items (.openmemory/knowledge/*.json) (GAP-BKUP-01 / AE-002 Phase D)
+    const knowledgeSrcDir = path.join(backupDir, "knowledge");
+    if (this.knowledgeDir && fs.existsSync(knowledgeSrcDir)) {
+      const knowledgeFiles = fs
+        .readdirSync(knowledgeSrcDir, { withFileTypes: true })
+        .filter((entry) => entry.isFile() && entry.name.endsWith(".json"))
+        .map((entry) => entry.name)
+        .sort((a, b) => a.localeCompare(b));
+      for (const kFile of knowledgeFiles) {
+        assertSecureFileName(this.knowledgeDir, kFile);
+        const srcPath = path.join(knowledgeSrcDir, kFile);
+        const content = fs.readFileSync(srcPath, "utf-8");
+        try {
+          JSON.parse(content);
+        } catch (err: any) {
+          throw new Error(
+            `Restore pre-flight check failed on 'knowledge/${kFile}': Invalid JSON content (${err.message})`
+          );
+        }
+        const hash = this.sha256(content);
+        if (manifestHashMap && manifestHashMap.has(`knowledge/${kFile}`)) {
+          const expectedHash = manifestHashMap.get(`knowledge/${kFile}`);
+          if (expectedHash !== hash) {
+            throw new Error(
+              `SHA-256 integrity mismatch on 'knowledge/${kFile}' (expected ${expectedHash}, got ${hash})`
+            );
+          }
+        }
+        candidates.push({
+          name: `knowledge/${kFile}`,
+          sourcePath: srcPath,
+          destinationPath: path.join(this.knowledgeDir, kFile),
+          content,
+          hash,
+        });
+      }
+    }
+
     if (candidates.length === 0) {
       throw new Error(`Restore failed: Backup '${backupId}' contains zero valid files to restore.`);
     }
@@ -545,7 +658,7 @@ export class BackupManager {
       // STAGE 1: Isolated Staging
       // -------------------------------------------------------------
       for (const c of candidates) {
-        const stagedFilePath = path.join(stagingDir, c.name.replace("/", "_"));
+        const stagedFilePath = path.join(stagingDir, c.name.replace(/[\/\\]/g, "_"));
         this.persistenceEngine.atomicWriteFileSync(stagedFilePath, c.content);
         const readBackHash = this.sha256File(stagedFilePath);
         if (readBackHash !== c.hash) {

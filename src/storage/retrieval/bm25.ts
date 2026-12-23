@@ -1,4 +1,17 @@
-import { KnowledgeItem } from "../types";
+import { KnowledgeItem, BM25ScoreExplanation } from "../types";
+import {
+  MiniSearchRetrievalAdapter,
+  MiniSearchRetrievalOptions,
+  MiniSearchResultMatch,
+  levenshteinDistance,
+} from "./minisearch-adapter";
+
+export {
+  MiniSearchRetrievalAdapter,
+  MiniSearchRetrievalOptions,
+  MiniSearchResultMatch,
+  levenshteinDistance,
+};
 
 export const BM25_STOPWORDS = new Set([
   "a", "about", "above", "after", "again", "against", "all", "am", "an", "and", "any", "are", "aren't",
@@ -76,8 +89,9 @@ export const DOMAIN_SYNONYMS: Record<string, string[]> = {
 
 /**
  * Checks if a token matches a query term using exact, prefix, stem, or domain synonym matching.
+ * Supports controlled typo tolerance via Levenshtein distance when fuzzyTolerance is enabled.
  */
-export function matchTerm(token: string, term: string): boolean {
+export function matchTerm(token: string, term: string, fuzzyTolerance: boolean = false): boolean {
   if (token === term) return true;
   // Boundary check to prevent accidental polysemy matching
   if (token === "manager" && (term === "managed" || term === "manage")) return false;
@@ -102,11 +116,19 @@ export function matchTerm(token: string, term: string): boolean {
     }
   }
 
+  // Controlled fuzzy matching (Levenshtein typo tolerance for length >= 4)
+  if (fuzzyTolerance && term.length >= 4 && token.length >= 4) {
+    if (Math.abs(token.length - term.length) <= 1 && levenshteinDistance(token, term) <= 1) {
+      return true;
+    }
+  }
+
   return false;
 }
 
 /**
  * Pure BM25 Retrieval Engine (G25 Modular Retrieval Architecture)
+ * Modernized with MiniSearch Adapter capabilities (WO-EVO-03).
  *
  * Encapsulates tokenization, IDF computation, Okapi BM25 scoring with field weighting,
  * item-level quadratic coordination suppression, and TMS lifecycle state multipliers.
@@ -131,12 +153,12 @@ export class BM25Engine {
    */
   public computeCorpusIDF(
     queryTerms: string[],
-    corpus: Array<{ items: KnowledgeItem[]; topic?: string }>
+    corpus: Array<{ items?: KnowledgeItem[]; topic?: string }>
   ): Map<string, number> {
     const idfMap = new Map<string, number>();
     let corpusItemsCount = 0;
     for (const r of corpus) {
-      corpusItemsCount += r.items.length;
+      corpusItemsCount += (r.items ? r.items.length : 0);
     }
 
     if (queryTerms.length === 0 || corpusItemsCount === 0) {
@@ -146,7 +168,7 @@ export class BM25Engine {
     for (const term of queryTerms) {
       let docCount = 0;
       for (const res of corpus) {
-        for (const item of res.items) {
+        for (const item of (res.items || [])) {
           const text = (
             item.title +
             " " +
@@ -181,9 +203,52 @@ export class BM25Engine {
     category?: string,
     avgDocLen?: number,
     idfMap?: Map<string, number>,
-    rawQuery?: string
+    rawQuery?: string,
+    options?: { fuzzy?: boolean }
   ): number {
-    if (!queryTerms || queryTerms.length === 0) return 0;
+    return this.explainKnowledgeItemScore(
+      queryTerms,
+      item,
+      topic,
+      category,
+      avgDocLen,
+      idfMap,
+      rawQuery,
+      options
+    ).finalScore;
+  }
+
+  /**
+   * Explain the detailed BM25 scoring breakdown for an individual KnowledgeItem (Hito G37).
+   */
+  public explainKnowledgeItemScore(
+    queryTerms: string[],
+    item: KnowledgeItem,
+    topic?: string,
+    category?: string,
+    avgDocLen?: number,
+    idfMap?: Map<string, number>,
+    rawQuery?: string,
+    options?: { fuzzy?: boolean }
+  ): BM25ScoreExplanation {
+    const fuzzy = options?.fuzzy ?? false;
+    const state = item?.lifecycleState || "LEGACY_UNEVALUATED";
+    const effectiveAvgDocLen = avgDocLen || 30;
+    const emptyExplanation: BM25ScoreExplanation = {
+      rawScore: 0,
+      finalScore: 0,
+      docLen: 0,
+      avgDocLen: effectiveAvgDocLen,
+      matchedTerms: [],
+      termBreakdown: [],
+      coordBoost: 1.0,
+      exactPhraseMultiplier: 1.0,
+      stateMultiplier: 1.0,
+      lifecycleState: state,
+      categoryMultiplier: 1.0,
+    };
+
+    if (!queryTerms || queryTerms.length === 0 || !item) return emptyExplanation;
     const informativeTerms = queryTerms.filter((t) => !BM25_STOPWORDS.has(t));
     const termsToScore = informativeTerms.length > 0 ? Array.from(new Set(informativeTerms)) : Array.from(new Set(queryTerms));
 
@@ -194,38 +259,60 @@ export class BM25Engine {
     const topicTokens = topic ? this.tokenizeText(topic) : [];
 
     const docLen = titleTokens.length + tagTokens.length + metaTokens.length + contentTokens.length;
-    if (docLen === 0) return 0;
+    if (docLen === 0) return emptyExplanation;
 
     const k1 = 1.2;
     const b = 0.75;
-    const lenNorm = 1 - b + b * (docLen / (avgDocLen || 30));
+    const lenNorm = 1 - b + b * (docLen / effectiveAvgDocLen);
 
-    let score = 0;
+    let rawScore = 0;
     let matchedDistinctItemTerms = 0;
+    const termBreakdown: BM25ScoreExplanation["termBreakdown"] = [];
+    const matchedTerms: string[] = [];
 
     for (const term of termsToScore) {
-      const tfTitle = titleTokens.filter((t) => matchTerm(t, term)).length;
-      const tfTags = tagTokens.filter((t) => matchTerm(t, term)).length;
-      const tfMeta = metaTokens.filter((t) => matchTerm(t, term)).length;
-      const tfContent = contentTokens.filter((t) => matchTerm(t, term)).length;
-      const tfTopic = topicTokens.filter((t) => matchTerm(t, term)).length;
+      const tfTitle = titleTokens.filter((t) => matchTerm(t, term, fuzzy)).length;
+      const tfTags = tagTokens.filter((t) => matchTerm(t, term, fuzzy)).length;
+      const tfMeta = metaTokens.filter((t) => matchTerm(t, term, fuzzy)).length;
+      const tfContent = contentTokens.filter((t) => matchTerm(t, term, fuzzy)).length;
+      const tfTopic = topicTokens.filter((t) => matchTerm(t, term, fuzzy)).length;
 
       const hasItemHit = tfTitle > 0 || tfTags > 0 || tfMeta > 0 || tfContent > 0;
       if (hasItemHit) {
         matchedDistinctItemTerms++;
+        matchedTerms.push(term);
       }
 
       // Ambient topic context: only contributes full prior if item itself has relevance
       const effectiveTopicTf = hasItemHit ? tfTopic * 0.5 : tfTopic * 0.1;
       const weightedTf = tfTitle * 3.5 + tfTags * 2.5 + tfMeta * 2.0 + tfContent * 1.2 + effectiveTopicTf;
+      let termScore = 0;
+      const idf = idfMap && idfMap.has(term) ? (idfMap.get(term) || 1.0) : 1.0;
       if (weightedTf > 0 && (hasItemHit || tfTopic > 0)) {
-        const idf = idfMap && idfMap.has(term) ? (idfMap.get(term) || 1.0) : 1.0;
-        const termScore = idf * (weightedTf * (k1 + 1)) / (weightedTf + k1 * lenNorm);
-        score += termScore;
+        termScore = idf * (weightedTf * (k1 + 1)) / (weightedTf + k1 * lenNorm);
+        rawScore += termScore;
       }
+      termBreakdown.push({
+        term,
+        tfTitle,
+        tfTags,
+        tfContent,
+        tfMeta,
+        tfTopic,
+        idf: Math.round(idf * 1000) / 1000,
+        weightedTf: Math.round(weightedTf * 100) / 100,
+        termScore: Math.round(termScore * 1000) / 1000,
+      });
     }
 
-    if (score === 0 || matchedDistinctItemTerms === 0) return 0;
+    if (rawScore === 0 || matchedDistinctItemTerms === 0) {
+      return {
+        ...emptyExplanation,
+        docLen,
+        avgDocLen: effectiveAvgDocLen,
+        termBreakdown,
+      };
+    }
 
     // Coordination factor based on item-level term coverage
     const itemCoverage = matchedDistinctItemTerms / termsToScore.length;
@@ -237,19 +324,20 @@ export class BM25Engine {
     } else if (termsToScore.length >= 6 && itemCoverage <= 0.35) {
       coordBoost *= Math.pow(itemCoverage, 2.5);
     }
-    score *= coordBoost;
+    let score = rawScore * coordBoost;
 
     // Exact phrase match bonus
+    let exactPhraseMultiplier = 1.0;
     if (rawQuery && rawQuery.length > 3) {
       const cleanRaw = rawQuery.toLowerCase().trim();
       if (item.title && item.title.toLowerCase().includes(cleanRaw)) {
-        score *= 1.8;
+        exactPhraseMultiplier = 1.8;
       } else if (item.content && item.content.toLowerCase().includes(cleanRaw)) {
-        score *= 1.3;
+        exactPhraseMultiplier = 1.3;
       }
     }
+    score *= exactPhraseMultiplier;
 
-    const state = item.lifecycleState || "LEGACY_UNEVALUATED";
     let stateMultiplier = 1.0;
 
     const isExplicitHistorical = rawQuery ? (
@@ -264,23 +352,41 @@ export class BM25Engine {
     else if (state === "DEPRECATED") stateMultiplier = isExplicitHistorical ? 1.25 : 0.10;
     else if (state === "SUPERSEDED") stateMultiplier = isExplicitHistorical ? 1.30 : 0.02;
 
+    score *= stateMultiplier;
+
+    let categoryMultiplier = 1.0;
     if (category && rawQuery) {
       const qLower = rawQuery.toLowerCase();
       // Domain-specific category alignment bonus
       if (category === "ARCHITECTURE" && (qLower.includes("architecture") || qLower.includes("adr") || qLower.includes("schema") || qLower.includes("persist") || qLower.includes("database") || qLower.includes("storage") || qLower.includes("migrate"))) {
-        score *= 1.20;
+        categoryMultiplier = 1.20;
       } else if (category === "QA" && (qLower.includes("test") || qLower.includes("verification") || qLower.includes("latency") || qLower.includes("pass") || qLower.includes("bench"))) {
-        score *= 1.20;
+        categoryMultiplier = 1.20;
       } else if (category === "REQUIREMENTS" && (qLower.includes("requirement") || qLower.includes("rule") || qLower.includes("alert") || qLower.includes("threshold") || qLower.includes("stock") || qLower.includes("expiry") || qLower.includes("expiration") || qLower.includes("quarantine"))) {
-        score *= 1.20;
+        categoryMultiplier = 1.20;
       } else if (category === "STANDARDS" && (qLower.includes("standard") || qLower.includes("convention") || qLower.includes("lint") || qLower.includes("code"))) {
-        score *= 1.20;
+        categoryMultiplier = 1.20;
       } else if (category === "RESEARCH" && (qLower.includes("research") || qLower.includes("concurrency") || qLower.includes("locking") || qLower.includes("wal") || qLower.includes("finding"))) {
-        score *= 1.20;
+        categoryMultiplier = 1.20;
       }
     }
+    score *= categoryMultiplier;
 
-    return Math.round(score * stateMultiplier * 100) / 100;
+    const finalScore = Math.round(score * 100) / 100;
+
+    return {
+      rawScore: Math.round(rawScore * 1000) / 1000,
+      finalScore,
+      docLen,
+      avgDocLen: effectiveAvgDocLen,
+      matchedTerms,
+      termBreakdown,
+      coordBoost: Math.round(coordBoost * 1000) / 1000,
+      exactPhraseMultiplier,
+      stateMultiplier,
+      lifecycleState: state,
+      categoryMultiplier,
+    };
   }
 
   /**
@@ -351,5 +457,38 @@ export class BM25Engine {
 
     return sorted;
   }
-}
 
+  /**
+   * Creates an in-memory inverted index adapter powered by MiniSearch (WO-EVO-03).
+   */
+  public createMiniSearchAdapter(
+    items?: Array<KnowledgeItem & { researchId?: string; topic?: string }>
+  ): MiniSearchRetrievalAdapter {
+    const adapter = new MiniSearchRetrievalAdapter();
+    if (items && items.length > 0) {
+      adapter.indexItems(items);
+    }
+    return adapter;
+  }
+
+  /**
+   * Hydrates an in-memory inverted index adapter from a serialized index blob (WO-EVO-04).
+   */
+  public hydrateMiniSearch(blob: string): MiniSearchRetrievalAdapter | null {
+    const adapter = new MiniSearchRetrievalAdapter();
+    const success = adapter.importIndexBlob(blob);
+    return success ? adapter : null;
+  }
+
+  /**
+   * High-performance full-text search with typo tolerance and BM25 ranking via MiniSearch.
+   */
+  public searchWithMiniSearch(
+    query: string,
+    items: Array<KnowledgeItem & { researchId?: string; topic?: string }>,
+    options?: MiniSearchRetrievalOptions
+  ): MiniSearchResultMatch[] {
+    const adapter = this.createMiniSearchAdapter(items);
+    return adapter.search(query, options);
+  }
+}

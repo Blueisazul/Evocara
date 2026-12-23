@@ -17,6 +17,9 @@ import {
   DecisionSynthesis,
   DecisionLineageResult,
   DecisionLineageParams,
+  KnowledgeIntegrityAudit,
+  KnowledgeIntegrityIssue,
+  CANONICAL_RESEARCH_SCHEMA_VERSION,
 } from "../types";
 
 export interface LifecycleTransitionResult {
@@ -435,7 +438,7 @@ export class KnowledgeTMS {
     const relations: KnowledgeRelation[] = [];
 
     for (const r of researches) {
-      for (const item of r.items) {
+      for (const item of (r.items || [])) {
         itemMap.set(item.id, item);
       }
       if (Array.isArray(r.relations)) {
@@ -507,7 +510,7 @@ export class KnowledgeTMS {
     const relations: KnowledgeRelation[] = [];
 
     for (const r of researches) {
-      for (const item of r.items) {
+      for (const item of (r.items || [])) {
         itemMap.set(item.id, { item, research: r });
       }
       if (Array.isArray(r.relations)) {
@@ -703,7 +706,7 @@ export class KnowledgeTMS {
     const relations: KnowledgeRelation[] = [];
 
     for (const r of researches) {
-      for (const item of r.items) {
+      for (const item of (r.items || [])) {
         itemMap.set(item.id, { item, research: r });
       }
       if (Array.isArray(r.relations)) {
@@ -1027,7 +1030,7 @@ export class KnowledgeTMS {
     const itemMap = new Map<string, { item: KnowledgeItem; researchId: string }>();
 
     for (const r of researches) {
-      for (const item of r.items) {
+      for (const item of (r.items || [])) {
         itemMap.set(item.id, { item, researchId: r.id });
       }
     }
@@ -1329,4 +1332,306 @@ export class KnowledgeTMS {
       },
     };
   }
+
+  /**
+   * Deep Knowledge Base and Bi-Temporal TMS Integrity Audit (Hito G37)
+   * Systematically verifies:
+   * 1. Research Record schema and structural validity.
+   * 2. Bi-temporal intervals: enforces validFrom <= validUntil (no inverted intervals).
+   * 3. Temporal timestamp validity (ISO 8601 parsing).
+   * 4. Relational integrity: identifies dangling relations (TARGET_NOT_FOUND) and malformed edges.
+   * 5. Cycle detection: catches cyclic SUPERSEDES chains.
+   * 6. Contradiction audit: surfaces active unresolved temporal contradictions.
+   */
+  public auditKnowledgeIntegrity(
+    researches: ResearchRecord[],
+    rawFilesInfo?: { unparseableFiles?: string[]; quarantinedFilesCount?: number }
+  ): KnowledgeIntegrityAudit {
+    const issues: KnowledgeIntegrityIssue[] = [];
+    let corruptResearchesCount = 0;
+    let invertedTemporalIntervalsCount = 0;
+    let totalItems = 0;
+    let schemaDriftCount = 0;
+
+    // Check raw unparseable / corrupt files from disk scan (Hito G39)
+    if (rawFilesInfo?.unparseableFiles && rawFilesInfo.unparseableFiles.length > 0) {
+      corruptResearchesCount += rawFilesInfo.unparseableFiles.length;
+      for (const fileName of rawFilesInfo.unparseableFiles) {
+        issues.push({
+          severity: "ERROR",
+          code: "UNPARSEABLE_RESEARCH_FILE",
+          researchId: fileName,
+          message: `File '${fileName}' in knowledge directory is corrupted, truncated, or contains malformed JSON.`,
+        });
+      }
+    }
+
+    for (const r of researches) {
+      if (!r || typeof r !== "object" || !r.id || !Array.isArray(r.items)) {
+        corruptResearchesCount++;
+        issues.push({
+          severity: "ERROR",
+          code: "MALFORMED_RECORD",
+          researchId: r?.id || "unknown",
+          message: `Research record is malformed or lacks an items array.`,
+        });
+        continue;
+      }
+
+      // Schema drift & future version evaluation (Hito G39)
+      const currentVersion = this.classifyResearchSchemaVersion(r);
+      if (currentVersion > CANONICAL_RESEARCH_SCHEMA_VERSION) {
+        issues.push({
+          severity: "ERROR",
+          code: "INCOMPATIBLE_FUTURE_VERSION",
+          researchId: r.id,
+          message: `Record '${r.id}' uses future/incompatible schema v${currentVersion} (max supported: v${CANONICAL_RESEARCH_SCHEMA_VERSION}). Downgrade is forbidden.`,
+        });
+      } else {
+        const isDrift = (r.schemaVersion !== CANONICAL_RESEARCH_SCHEMA_VERSION) ||
+          r.items.some(it => !it.recordedAt || !it.lifecycleState);
+        if (isDrift) {
+          schemaDriftCount++;
+          issues.push({
+            severity: "INFO",
+            code: "SCHEMA_DRIFT",
+            researchId: r.id,
+            message: `Record '${r.id}' uses schema v${r.schemaVersion || currentVersion}; target is v${CANONICAL_RESEARCH_SCHEMA_VERSION}.`,
+          });
+        }
+      }
+
+      for (const item of (r.items || [])) {
+        totalItems++;
+        if (!item || !item.id || !item.title) {
+          issues.push({
+            severity: "ERROR",
+            code: "MALFORMED_RECORD",
+            researchId: r.id,
+            itemId: item?.id || "unknown",
+            message: `KnowledgeItem in record '${r.id}' is missing required id or title.`,
+          });
+          continue;
+        }
+
+        // Bi-temporal interval validation (G30/G37 Invariant: validFrom <= validUntil)
+        if (item.validFrom && item.validUntil) {
+          const fromTime = Date.parse(item.validFrom);
+          const untilTime = Date.parse(item.validUntil);
+          if (isNaN(fromTime) || isNaN(untilTime)) {
+            issues.push({
+              severity: "ERROR",
+              code: "MALFORMED_RECORD",
+              researchId: r.id,
+              itemId: item.id,
+              message: `Invalid date format in bi-temporal window: validFrom='${item.validFrom}', validUntil='${item.validUntil}'.`,
+            });
+          } else if (fromTime > untilTime) {
+            invertedTemporalIntervalsCount++;
+            issues.push({
+              severity: "ERROR",
+              code: "INVERTED_TEMPORAL_INTERVAL",
+              researchId: r.id,
+              itemId: item.id,
+              message: `Inverted temporal validity window: validFrom ('${item.validFrom}') cannot be after validUntil ('${item.validUntil}').`,
+            });
+          }
+        }
+      }
+    }
+
+    // Normalize relations from both record-level and item-level (for consumer flexibility)
+    const normalizedResearches = researches.map(r => {
+      const extraRelations: KnowledgeRelation[] = [];
+      if (Array.isArray(r.items)) {
+        for (const item of (r.items || [])) {
+          if (Array.isArray((item as any).relations)) {
+            for (const itemRel of (item as any).relations) {
+              extraRelations.push({
+                ...itemRel,
+                sourceItemId: itemRel.sourceItemId || item.id,
+                createdAt: itemRel.createdAt || new Date().toISOString(),
+                provenance: itemRel.provenance || item.provenance || { agentId: "system" }
+              });
+            }
+          }
+        }
+      }
+      if (extraRelations.length === 0) return r;
+      return {
+        ...r,
+        relations: [...(r.relations || []), ...extraRelations]
+      };
+    });
+
+    // Graph and Relational analysis via analyzeTMS
+    const tmsResult = this.analyzeTMS(normalizedResearches);
+    let danglingRelationsCount = 0;
+    let cyclesDetectedCount = 0;
+
+    // Check for target not found
+    for (const view of Object.values(tmsResult.items)) {
+      const cycleDiag = view.diagnostics.find(d => d.toLowerCase().includes("cycle"));
+      if (cycleDiag) {
+        cyclesDetectedCount++;
+        issues.push({
+          severity: "ERROR",
+          code: "SUPERSEDES_CYCLE",
+          researchId: view.researchRecordId,
+          itemId: view.itemId,
+          message: cycleDiag,
+        });
+      }
+      for (const rel of view.relations) {
+        if (rel.targetStatus === "TARGET_NOT_FOUND") {
+          danglingRelationsCount++;
+          issues.push({
+            severity: "WARNING",
+            code: "DANGLING_RELATION",
+            researchId: rel.owningResearchRecordId || view.researchRecordId,
+            itemId: view.itemId,
+            relationId: rel.id,
+            message: `Relation '${rel.id}' (${rel.relationType}) from '${rel.sourceItemId}' points to non-existent target item '${rel.targetItemId}'.`,
+          });
+        }
+      }
+    }
+
+    // Check temporal contradictions
+    const contradictions = this.detectTemporalContradictions(researches);
+    for (const c of contradictions.overlappingPairs) {
+      issues.push({
+        severity: "WARNING",
+        code: "ACTIVE_CONTRADICTION",
+        researchId: "unknown",
+        itemId: c.sourceItemId,
+        message: `Temporal contradiction between '${c.sourceItemId}' and '${c.targetItemId}' during overlap [${c.overlapFrom}, ${c.overlapUntil}): ${c.reason}`,
+      });
+    }
+
+    const hasErrors = issues.some((i) => i.severity === "ERROR");
+
+    return {
+      valid: !hasErrors,
+      totalResearches: researches.length,
+      totalItems,
+      totalRelations: tmsResult.summary.totalRelations,
+      corruptResearchesCount,
+      invertedTemporalIntervalsCount,
+      danglingRelationsCount,
+      contradictionsCount: contradictions.contradictionsFound,
+      cyclesDetectedCount,
+      schemaDriftCount,
+      targetSchemaVersion: CANONICAL_RESEARCH_SCHEMA_VERSION,
+      unparseableFiles: rawFilesInfo?.unparseableFiles,
+      quarantinedFilesCount: rawFilesInfo?.quarantinedFilesCount || 0,
+      issues,
+    };
+  }
+
+  /**
+   * Classify the schema version of a given ResearchRecord (Hito G39)
+   */
+  public classifyResearchSchemaVersion(record: ResearchRecord): number {
+    if (record.schemaVersion && typeof record.schemaVersion === "number") {
+      return record.schemaVersion;
+    }
+    if (Array.isArray(record.relations) && record.relations.length > 0) {
+      return 4;
+    }
+    const hasBiTemporal = record.items?.some(it => it.validFrom || it.recordedAt);
+    if (hasBiTemporal) return 3;
+    const hasLifecycle = record.items?.some(it => it.lifecycleState && it.lifecycleState !== "LEGACY_UNEVALUATED");
+    if (hasLifecycle) return 2;
+    return 1;
+  }
+
+  /**
+   * Declarative transformation of a ResearchRecord to canonical v4 schema (Hito G39)
+   */
+  public normalizeRecordToV4(
+    record: ResearchRecord,
+    options: {
+      pruneDanglingRelations?: boolean;
+      fixInvertedIntervals?: boolean;
+      allItemIds?: Set<string>;
+    } = {}
+  ): {
+    migratedRecord: ResearchRecord;
+    actions: string[];
+    prunedRelations: number;
+    fixedIntervals: number;
+  } {
+    const actions: string[] = [];
+    let prunedRelations = 0;
+    let fixedIntervals = 0;
+
+    const currentVersion = this.classifyResearchSchemaVersion(record);
+    if (currentVersion > CANONICAL_RESEARCH_SCHEMA_VERSION) {
+      throw new Error(`Incompatible future schema v${currentVersion} in record '${record.id}'. Downgrade to v${CANONICAL_RESEARCH_SCHEMA_VERSION} is forbidden.`);
+    }
+    if (currentVersion < CANONICAL_RESEARCH_SCHEMA_VERSION || !record.schemaVersion) {
+      actions.push(`Upgrade schemaVersion ${record.schemaVersion || currentVersion} -> ${CANONICAL_RESEARCH_SCHEMA_VERSION}`);
+    }
+
+    const cleanItems: KnowledgeItem[] = (record.items || []).map((item) => {
+      const now = new Date().toISOString();
+      const lifecycleState = item.lifecycleState || "LEGACY_UNEVALUATED";
+      const recordedAt = item.recordedAt || item.provenance?.timestamp || record.createdAt || now;
+      let validFrom = item.validFrom || item.provenance?.timestamp || record.createdAt || now;
+      let validUntil = item.validUntil;
+
+      if (options.fixInvertedIntervals && validFrom && validUntil) {
+        const fromMs = Date.parse(validFrom);
+        const untilMs = Date.parse(validUntil);
+        if (!isNaN(fromMs) && !isNaN(untilMs) && fromMs > untilMs) {
+          fixedIntervals++;
+          actions.push(`Fixed inverted interval on item '${item.id}': swapped validFrom and validUntil`);
+          const tmp = validFrom;
+          validFrom = validUntil;
+          validUntil = tmp;
+        }
+      }
+
+      return {
+        ...item,
+        lifecycleState,
+        recordedAt,
+        validFrom,
+        validUntil,
+      };
+    });
+
+    let cleanRelations: KnowledgeRelation[] | undefined = record.relations;
+    if (Array.isArray(record.relations)) {
+      if (options.pruneDanglingRelations && options.allItemIds) {
+        const validRels: KnowledgeRelation[] = [];
+        for (const rel of record.relations) {
+          if (options.allItemIds.has(rel.targetItemId)) {
+            validRels.push(rel);
+          } else {
+            prunedRelations++;
+            actions.push(`Pruned dangling relation '${rel.id}' (${rel.relationType} -> '${rel.targetItemId}')`);
+          }
+        }
+        cleanRelations = validRels.length > 0 ? validRels : undefined;
+      }
+    }
+
+    const migratedRecord: ResearchRecord = {
+      ...record,
+      schemaVersion: CANONICAL_RESEARCH_SCHEMA_VERSION,
+      items: cleanItems,
+      relations: cleanRelations,
+      updatedAt: new Date().toISOString(),
+    };
+
+    return {
+      migratedRecord,
+      actions,
+      prunedRelations,
+      fixedIntervals,
+    };
+  }
 }
+

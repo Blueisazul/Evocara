@@ -65,9 +65,17 @@ export class StageEngine {
   private stageStatePath: string;
   private reportsDir: string;
 
-  constructor(baseDir?: string) {
-    this.baseDir = baseDir || process.cwd();
-    this.storage = new StorageEngine(this.baseDir);
+  constructor(baseDirOrStorage?: string | StorageEngine, storage?: StorageEngine) {
+    if (baseDirOrStorage instanceof StorageEngine) {
+      this.storage = baseDirOrStorage;
+      this.baseDir = this.storage.getBaseDir();
+    } else if (storage instanceof StorageEngine) {
+      this.baseDir = baseDirOrStorage || storage.getBaseDir();
+      this.storage = storage;
+    } else {
+      this.baseDir = baseDirOrStorage || process.cwd();
+      this.storage = new StorageEngine(this.baseDir);
+    }
     const openmemoryDir = path.join(this.baseDir, ".openmemory");
     this.stageStatePath = path.join(openmemoryDir, "stage-state.json");
     this.reportsDir = path.join(openmemoryDir, "reports");
@@ -103,33 +111,31 @@ export class StageEngine {
     this.ensureReportsDirectory();
 
     const manifest = this.storage.getOrInitManifest();
-    const existingProjectState = this.storage.getOrInitProjectState();
+    let existingProjectState = this.storage.getOrInitProjectState();
 
     let state: StageState | null = null;
 
-    // 1. Check if legacy stage-state.json exists and compare timestamps if project-state is not updated
-    let legacyState: any = null;
+    // 1. One-way idempotent migration from legacy stage-state.json to SSOT project-state.json
     if (fs.existsSync(this.stageStatePath)) {
       try {
         const raw = fs.readFileSync(this.stageStatePath, "utf-8");
         const parsed = JSON.parse(raw);
-        const stageCand = parsed.currentStage || parsed.currentPhase;
-        if (parsed && MASTER_PHASE_ORDER.includes(stageCand)) {
-          legacyState = parsed;
-          legacyState.currentStage = stageCand;
+        if (parsed) {
+          existingProjectState = this.storage.saveCanonicalState(parsed);
         }
+        try {
+          fs.unlinkSync(this.stageStatePath);
+        } catch (_) {}
       } catch (err) {
-        console.warn("[StageEngine] Corrupted stage state detected during legacy check, ignoring...");
+        console.warn("[StageEngine] Corrupted legacy stage state detected during migration, removing stale file...", err);
+        try {
+          fs.unlinkSync(this.stageStatePath);
+        } catch (_) {}
       }
     }
 
-    // 2. Determine whether to use canonical project-state.json or legacy stage-state.json
-    const projectUpdated = existingProjectState.lastUpdated ? new Date(existingProjectState.lastUpdated).getTime() : 0;
-    const legacyUpdated = legacyState?.lastUpdated ? new Date(legacyState.lastUpdated).getTime() : 0;
-
-    if (legacyState && legacyUpdated > projectUpdated && !existingProjectState.roadmap) {
-      state = legacyState;
-    } else if (existingProjectState.currentStage || existingProjectState.activePhase || (existingProjectState as any).currentPhase) {
+    // 2. Read state exclusively from canonical project-state.json
+    if (existingProjectState.currentStage || existingProjectState.activePhase || (existingProjectState as any).currentPhase) {
       const activeStage = (existingProjectState.currentStage || existingProjectState.activePhase || (existingProjectState as any).currentPhase) as MasterPhaseId;
       const phaseDef = PHASE_DEFINITIONS[activeStage] || PHASE_DEFINITIONS["DESCUBRIR"];
       const validStageStatuses: StageStatus[] = ["NOT_STARTED", "IN_PROGRESS", "AWAITING_APPROVAL", "APPROVED", "REJECTED", "COMPLETED"];
@@ -157,8 +163,6 @@ export class StageEngine {
         roadmap: existingProjectState.roadmap,
         history: existingProjectState.history || [],
       };
-    } else if (legacyState) {
-      state = legacyState;
     }
 
     // 3. Fallback default initialization if neither state exists
@@ -265,8 +269,13 @@ export class StageEngine {
       activeRoadmapPhase.activeTasks = state.activeTasks;
     }
 
-    // Delegate persistence to StorageEngine Single Writer Facade
+    // Delegate persistence to StorageEngine Single Writer Facade (project-state.json SSOT)
     this.storage.saveCanonicalState(state);
+    if (fs.existsSync(this.stageStatePath)) {
+      try {
+        fs.unlinkSync(this.stageStatePath);
+      } catch (_) {}
+    }
   }
 
   /**

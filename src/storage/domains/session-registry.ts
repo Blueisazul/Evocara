@@ -38,7 +38,31 @@ export class SessionRegistry {
     const now = new Date().toISOString();
     const id =
       sessionData.id ||
+      (sessionData as any).sessionId ||
       `sess-${sessionData.agentId}-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`;
+
+    // Idempotency guard (G42 / Invariants 4 & 7): Return and update existing session on retry
+    const existing = sessions.find(s => s.id === id);
+    if (existing) {
+      existing.lastActiveAt = now;
+      if (sessionData.hostId) existing.hostId = sessionData.hostId;
+      if (sessionData.metadata) {
+        existing.metadata = { ...(existing.metadata || {}), ...sessionData.metadata };
+      }
+      if (sessionData.status && ["ACTIVE", "IDLE", "COMPLETED", "FAILED", "ABORTED"].includes(sessionData.status as string)) {
+        existing.status = sessionData.status as SessionStatus;
+      }
+      state.lastSessionId = existing.id;
+      if (logEvent) {
+        logEvent(
+          "session.registered",
+          { id: existing.id, agentId: existing.agentId, status: existing.status, idempotent: true },
+          existing.agentId,
+          existing.id
+        );
+      }
+      return existing;
+    }
 
     // Optional provenance snapshot at creation time (written ONCE, never updated)
     let provenance: SessionProvenanceSnapshot | undefined = sessionData.provenance;
@@ -53,7 +77,7 @@ export class SessionRegistry {
       agentId: sessionData.agentId,
       hostId: sessionData.hostId || undefined,
       status: (sessionData.status &&
-      ["ACTIVE", "IDLE", "COMPLETED", "FAILED", "ABORTED"].includes(sessionData.status as string)
+        ["ACTIVE", "IDLE", "COMPLETED", "FAILED", "ABORTED"].includes(sessionData.status as string)
         ? sessionData.status
         : "ACTIVE") as SessionStatus,
       startedAt: sessionData.startedAt || now,
@@ -61,6 +85,10 @@ export class SessionRegistry {
       completedAt: sessionData.completedAt || undefined,
       lastCompactedAt: sessionData.lastCompactedAt || undefined,
       compactionCount: sessionData.compactionCount || undefined,
+      lastCheckpointId: sessionData.lastCheckpointId || undefined,
+      lastCheckpointSequence: sessionData.lastCheckpointSequence || undefined,
+      lastCheckpointAt: sessionData.lastCheckpointAt || undefined,
+      lastCheckpointStatus: sessionData.lastCheckpointStatus || undefined,
       provenance: provenance && Object.keys(provenance).length > 0 ? provenance : undefined,
       metadata: sessionData.metadata || {},
     };

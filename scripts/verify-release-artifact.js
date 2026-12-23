@@ -92,7 +92,7 @@ function run() {
     referenceFound = true;
     try {
       const manifest = JSON.parse(fs.readFileSync(MANIFEST_PATH, 'utf8'));
-      const expected = manifest.targetArtifact || (manifest.historicalBaseline && TARBALL_PATH.includes('rc1') ? manifest.historicalBaseline : null);
+      const expected = (manifest.artifacts && manifest.artifacts.tarball) || manifest.targetArtifact || (manifest.historicalBaseline && TARBALL_PATH.includes('rc1') ? manifest.historicalBaseline : null);
       if (!expected) {
         console.error(`FAIL: Manifest at ${MANIFEST_PATH} does not describe a valid targetArtifact or matching baseline!`);
         passed = false;

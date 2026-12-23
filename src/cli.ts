@@ -31,6 +31,12 @@ function parseQueryFlags(args: string[]): Record<string, any> {
       flags.researchId = args[++i] || "";
     } else if (arg === "--agent-id" || arg === "--agent") {
       flags.agentId = args[++i] || "";
+    } else if (arg === "--explain" || arg === "-e") {
+      flags.explain = true;
+    } else if (arg === "--scope") {
+      flags.scope = args[++i] || "";
+    } else if (arg === "--min-score") {
+      flags.minScore = parseFloat(args[++i] || "0");
     } else if (arg === "--json") {
       flags.json = true;
     }
@@ -122,7 +128,7 @@ function parseRecordFlags(args: string[], rootDir?: string): ResearchRecord {
 
 export async function runCLI(args: string[] = process.argv.slice(2), rootDir?: string): Promise<string> {
   const storage = new StorageEngine(rootDir);
-  const stageEngine = new StageEngine(rootDir);
+  const stageEngine = new StageEngine(storage);
   const command = args[0] || "status";
 
   switch (command) {
@@ -268,25 +274,25 @@ export async function runCLI(args: string[] = process.argv.slice(2), rootDir?: s
       const summary = storage.formatProjectContextSummary();
       const stageState = stageEngine.getStageState();
       const activeRoadmap = stageState.roadmap?.phases.find((p) => p.id === stageState.roadmap?.activePhaseId);
-      return `${summary}\n\n[Stage Governance Status]\nWorkflow Stage: ${stageState.currentStage}\nRoadmap Phase: ${activeRoadmap?.id || "PHASE-1"}\nEstado: ${stageState.phaseStatus}\nAprobación Requerida: ${stageState.approvalRequired ? "SÍ" : "NO"}\nModificar Código de Producción: ${stageEngine.canModifyProductionCode() ? "PERMITIDO" : "PROHIBIDO"}`;
+      return `${summary}\n\n[Stage Governance Status]\nWorkflow Stage: ${stageState.currentStage}\nRoadmap Phase: ${activeRoadmap?.id || "PHASE-1"}\nEstado: ${stageState.phaseStatus}\nAprobaciÃ³n Requerida: ${stageState.approvalRequired ? "SÃ" : "NO"}\nModificar CÃ³digo de ProducciÃ³n: ${stageEngine.canModifyProductionCode() ? "PERMITIDO" : "PROHIBIDO"}`;
     }
     case "stage": {
       const state = stageEngine.getStageState();
       const phaseDef = stageEngine.getPhaseDefinition(state.currentStage);
       const activeRoadmap = state.roadmap?.phases.find((p) => p.id === state.roadmap?.activePhaseId);
-      return `[Stage Governance Engine]\nProyecto: ${state.projectName}\nWorkflow Stage: ${phaseDef.name} (${state.currentStage})\nRoadmap Phase: ${activeRoadmap?.id || "PHASE-1"}\nEstado: ${state.phaseStatus}\nObjetivo: ${phaseDef.objective}\nModificación de Código Autorizada: ${stageEngine.canModifyProductionCode() ? "SÍ" : "NO"}\nAprobación Requerida: ${state.approvalRequired ? "SÍ" : "NO"}\nSiguiente Stage: ${state.nextPhase || "Ninguno"}`;
+      return `[Stage Governance Engine]\nProyecto: ${state.projectName}\nWorkflow Stage: ${phaseDef.name} (${state.currentStage})\nRoadmap Phase: ${activeRoadmap?.id || "PHASE-1"}\nEstado: ${state.phaseStatus}\nObjetivo: ${phaseDef.objective}\nModificaciÃ³n de CÃ³digo Autorizada: ${stageEngine.canModifyProductionCode() ? "SÃ" : "NO"}\nAprobaciÃ³n Requerida: ${state.approvalRequired ? "SÃ" : "NO"}\nSiguiente Stage: ${state.nextPhase || "Ninguno"}`;
     }
     case "approve": {
       const notes = args[1] || "Aprobado desde CLI";
       const newState = stageEngine.approveStage(notes);
-      return `[OpenMemory CLI] Transición APROBADA exitosamente.\nNuevo Stage Activo: ${newState.currentStage} (Estado: ${newState.phaseStatus})`;
+      return `[OpenMemory CLI] TransiciÃ³n APROBADA exitosamente.\nNuevo Stage Activo: ${newState.currentStage} (Estado: ${newState.phaseStatus})`;
     }
     case "report": {
       const state = stageEngine.getStageState();
       if (!state.phaseReport) {
         return `[OpenMemory CLI] No existe reporte de fase disponible para el stage actual ${state.currentStage}.`;
       }
-      return `[OpenMemory CLI] Reporte de Stage (${state.phaseReport.phaseId}):\nGenerado: ${state.phaseReport.generatedAt}\nResumen: ${state.phaseReport.summary}\nDoD Verificado: ${state.phaseReport.dodVerified ? "SÍ" : "NO"}\nEvidencias: ${state.phaseReport.evidenceProduced.join(", ") || "Ninguna"}\nPendientes: ${state.phaseReport.pendingItems.join(", ") || "Ninguno"}`;
+      return `[OpenMemory CLI] Reporte de Stage (${state.phaseReport.phaseId}):\nGenerado: ${state.phaseReport.generatedAt}\nResumen: ${state.phaseReport.summary}\nDoD Verificado: ${state.phaseReport.dodVerified ? "SÃ" : "NO"}\nEvidencias: ${state.phaseReport.evidenceProduced.join(", ") || "Ninguna"}\nPendientes: ${state.phaseReport.pendingItems.join(", ") || "Ninguno"}`;
     }
     case "init":
     case "install":
@@ -361,8 +367,8 @@ export async function runCLI(args: string[] = process.argv.slice(2), rootDir?: s
         .join("\n");
       const subLines = report.subsystems
         ? Object.entries(report.subsystems)
-            .map(([sub, info]) => `  - Subsystem [${info.status.padEnd(4)}] ${sub} (${info.checksCount} check${info.checksCount > 1 ? "s" : ""})`)
-            .join("\n")
+          .map(([sub, info]) => `  - Subsystem [${info.status.padEnd(4)}] ${sub} (${info.checksCount} check${info.checksCount > 1 ? "s" : ""})`)
+          .join("\n")
         : "";
       return `[OpenMemory CLI] Storage Diagnostic Report (${report.status}):\n${checkLines}\n${subLines ? "\n[Subsystems Overview]:\n" + subLines + "\n" : ""}\n  * Orphaned Temp Files Removed: ${report.orphanedTempFilesRemoved}\n  * Torn Log Lines: ${report.tornLogLinesCount ?? 0}\n  * Active Advisory Locks: ${report.activeLocksCount ?? 0}\n  * SQLite Quiescence: ${report.sqliteQuiescent ? "QUIESCENT" : "ACTIVE_TRANSACTIONS"}`;
     }
@@ -372,6 +378,56 @@ export async function runCLI(args: string[] = process.argv.slice(2), rootDir?: s
     }
     case "query": {
       const flags = parseQueryFlags(args.slice(1));
+
+      if (flags.explain) {
+        const report = storage.explainQueryKnowledgeItems({
+          query: flags.query,
+          category: flags.category,
+          itemType: flags.type,
+          classification: flags.classification,
+          scope: flags.scope,
+          researchId: flags.researchId,
+          minScore: flags.minScore,
+        });
+
+        if (flags.json) {
+          return JSON.stringify(report, null, 2);
+        }
+
+        let out = `[OpenMemory CLI] Query Explanation Report:\n`;
+        out += `  Query:               "${report.query}" (Terms: ${report.queryTerms.join(", ") || "none"})\n`;
+        out += `  Scope:               ${report.scope || "all"}\n`;
+        out += `  Effective Min Score: ${report.effectiveMinScore}\n`;
+        out += `  Researches Scanned:  ${report.totalResearchesScanned}\n`;
+        out += `  Items Scanned:       ${report.totalItemsScanned}\n`;
+        out += `  Matches:             ${report.matchesCount}\n`;
+        out += `  Suppressed Items:    ${report.suppressedCount}\n\n`;
+
+        if (report.matches.length > 0) {
+          out += `=== MATCHED ITEMS ===\n`;
+          for (const m of report.matches) {
+            out += `* [Score: ${m.score}] ${m.title} (Item: ${m.itemId}, Research: ${m.researchId})\n`;
+            if (m.explanation) {
+              out += `    BM25 Raw: ${m.explanation.rawScore} | CoordBoost: ${m.explanation.coordBoost} | StateMult (${m.explanation.lifecycleState}): ${m.explanation.stateMultiplier}\n`;
+              out += `    Terms: ` + m.explanation.termBreakdown.map(tb => `${tb.term}(tf=${tb.weightedTf},idf=${tb.idf},score=${tb.termScore})`).join(", ") + `\n`;
+            }
+          }
+          out += `\n`;
+        }
+
+        if (report.suppressed.length > 0) {
+          out += `=== SUPPRESSED CANDIDATES (${report.suppressed.length}) ===\n`;
+          for (const s of report.suppressed) {
+            out += `* [${s.reason}] ${s.title} (Item: ${s.itemId})\n`;
+            out += `    Details: ${s.details}\n`;
+            if (s.rawScore !== undefined) {
+              out += `    Raw BM25: ${s.rawScore} -> Effective Score: ${s.effectiveScore} (Multiplier: ${s.stateMultiplier || 1.0})\n`;
+            }
+          }
+        }
+        return out;
+      }
+
       let researches = storage.listResearches({ agentId: flags.agentId });
 
       if (flags.researchId) {
@@ -492,11 +548,56 @@ export async function runCLI(args: string[] = process.argv.slice(2), rootDir?: s
       return `[OpenMemory CLI] OSS Evaluation Records (${evals.length}):\n${JSON.stringify(evals, null, 2)}`;
     }
     case "migrate": {
+      const isResearch = args.includes("--research") || args[1] === "research" || args.includes("--knowledge") || args[1] === "knowledge";
       const isDryRun = args.includes("--dry-run");
+      const isJson = args.includes("--json");
       const rollbackIdx = args.indexOf("--rollback");
       const rollbackId = rollbackIdx !== -1 ? args[rollbackIdx + 1] : undefined;
 
+      if (isResearch) {
+        if (rollbackId) {
+          const res = storage.rollbackResearchMigration(rollbackId);
+          return isJson ? JSON.stringify(res, null, 2) : `[Evocara] ${res.message}`;
+        }
+
+        const pruneDangling = args.includes("--prune-dangling");
+        const fixInverted = args.includes("--fix-inverted");
+        const quarantineCorrupt = args.includes("--quarantine-corrupt");
+
+        const result = storage.migrateResearchSchemas({
+          dryRun: isDryRun,
+          pruneDanglingRelations: pruneDangling,
+          fixInvertedIntervals: fixInverted,
+          quarantineCorruptFiles: quarantineCorrupt,
+        });
+
+        if (isJson) {
+          return JSON.stringify(result, null, 2);
+        }
+
+        let output = `Evocara Research Schema Migration (v4 Canonical)\n\n`;
+        output += `Target schema:  v${result.targetVersion}\n`;
+        output += `Mode:           ${result.dryRun ? "DRY-RUN" : "EXECUTE"}\n`;
+        output += `Status:         ${result.status}\n`;
+        output += `Drift records:  ${result.currentSchemaDriftCount}\n`;
+        output += `Migrated:       ${result.migratedCount}\n`;
+        output += `Pruned rels:    ${result.prunedRelationsCount}\n`;
+        output += `Fixed windows:  ${result.fixedIntervalsCount}\n`;
+        if (result.backupId) output += `Backup created: ${result.backupId}\n`;
+        output += `\nActions:\n` + result.actions.map(a => `  - ${a}`).join("\n");
+
+        if (result.blockers.length > 0) {
+          output += `\n\nBlockers:\n` + result.blockers.map(b => `  âŒ ${b}`).join("\n");
+        }
+
+        return output;
+      }
+
       const result = storage.migrateToV02({ dryRun: isDryRun, rollbackBackupId: rollbackId });
+
+      if (isJson) {
+        return JSON.stringify(result, null, 2);
+      }
 
       let output = `OpenMemory Migration v0.2\n\n`;
       output += `Current schema: ${result.currentVersion}\n`;
@@ -506,10 +607,69 @@ export async function runCLI(args: string[] = process.argv.slice(2), rootDir?: s
       output += `Actions:\n` + result.actions.map(a => `  - ${a}`).join("\n");
 
       if (result.blockers.length > 0) {
-        output += `\n\nBlockers:\n` + result.blockers.map(b => `  ❌ ${b}`).join("\n");
+        output += `\n\nBlockers:\n` + result.blockers.map(b => `  âŒ ${b}`).join("\n");
       }
 
       return output;
+    }
+    case "knowledge": {
+      const sub = args[1] || "audit";
+      const isJson = args.includes("--json");
+      if (sub === "audit" || sub === "status") {
+        const audit = storage.auditKnowledgeIntegrity();
+        if (isJson) {
+          return JSON.stringify(audit, null, 2);
+        }
+        let out = `Evocara Knowledge TMS Integrity Audit\n\n`;
+        out += `Status:                 ${audit.valid ? "VALID" : "INVALID"}\n`;
+        out += `Total Researches:       ${audit.totalResearches}\n`;
+        out += `Total Items:            ${audit.totalItems}\n`;
+        out += `Total Relations:        ${audit.totalRelations}\n`;
+        out += `Schema Drift:           ${audit.schemaDriftCount || 0} (target: v${audit.targetSchemaVersion || 4})\n`;
+        out += `Corrupt / Unparseable:  ${audit.corruptResearchesCount}\n`;
+        out += `Dangling Relations:     ${audit.danglingRelationsCount}\n`;
+        out += `Inverted Windows:       ${audit.invertedTemporalIntervalsCount}\n`;
+        out += `Contradictions:         ${audit.contradictionsCount}\n`;
+        out += `Cycles Detected:        ${audit.cyclesDetectedCount}\n\n`;
+        if (audit.issues.length > 0) {
+          out += `Issues (${audit.issues.length}):\n`;
+          out += audit.issues.map(i => `  [${i.severity}] ${i.code} (${i.researchId}): ${i.message}`).join("\n");
+        } else {
+          out += `All knowledge records and relational graphs are valid.`;
+        }
+        return out;
+      }
+      if (sub === "migrate") {
+        const isDryRun = args.includes("--dry-run");
+        const pruneDangling = args.includes("--prune-dangling");
+        const fixInverted = args.includes("--fix-inverted");
+        const quarantineCorrupt = args.includes("--quarantine-corrupt");
+        const rollbackIdx = args.indexOf("--rollback");
+        const rollbackId = rollbackIdx !== -1 ? args[rollbackIdx + 1] : undefined;
+
+        if (rollbackId) {
+          const res = storage.rollbackResearchMigration(rollbackId);
+          return isJson ? JSON.stringify(res, null, 2) : `[Evocara] ${res.message}`;
+        }
+        const res = storage.migrateResearchSchemas({
+          dryRun: isDryRun,
+          pruneDanglingRelations: pruneDangling,
+          fixInvertedIntervals: fixInverted,
+          quarantineCorruptFiles: quarantineCorrupt,
+        });
+        if (isJson) return JSON.stringify(res, null, 2);
+        let out = `Evocara Knowledge Schema Migration\n\n`;
+        out += `Target schema:  v${res.targetVersion}\n`;
+        out += `Mode:           ${res.dryRun ? "DRY-RUN" : "EXECUTE"}\n`;
+        out += `Status:         ${res.status}\n`;
+        out += `Migrated:       ${res.migratedCount}\n`;
+        out += `Pruned rels:    ${res.prunedRelationsCount}\n`;
+        out += `Fixed windows:  ${res.fixedIntervalsCount}\n`;
+        if (res.backupId) out += `Backup created: ${res.backupId}\n`;
+        out += `\nActions:\n` + res.actions.map(a => `  - ${a}`).join("\n");
+        return out;
+      }
+      throw new Error(`Unknown knowledge subcommand '${sub}'. Available: audit, migrate`);
     }
     case "adr": {
       const sub = args[1];
@@ -621,7 +781,7 @@ export async function runCLI(args: string[] = process.argv.slice(2), rootDir?: s
           const arg = args[i];
           if (arg === "--agent-id" || arg === "--agent" || arg === "-a") {
             agentId = args[++i] || "";
-          } else if (arg === "--id" || arg === "-i") {
+          } else if (arg === "--id" || arg === "-i" || arg === "--session-id" || arg === "--session") {
             id = args[++i] || "";
           } else if (arg === "--host-id" || arg === "--host" || arg === "-h") {
             hostId = args[++i] || "";
@@ -683,7 +843,7 @@ export async function runCLI(args: string[] = process.argv.slice(2), rootDir?: s
 
         const modeStr = result.dryRun
           ? "DRY RUN - no mutation requested"
-          : "CONFIRMED - ACTIVE → ABORTED mutations applied";
+          : "CONFIRMED - ACTIVE â†’ ABORTED mutations applied";
 
         let output = `[OpenMemory CLI] Session Reconciliation (${modeStr})\n`;
         output += `  Inactivity Threshold: ${thresholdHours} hour(s) (${result.thresholdMs}ms)\n`;
@@ -724,7 +884,160 @@ export async function runCLI(args: string[] = process.argv.slice(2), rootDir?: s
         }
         return `[OpenMemory CLI] Registered Sessions (${sessions.length}):\n${JSON.stringify(sessions, null, 2)}`;
       }
-      throw new Error(`[OpenMemory CLI] Unknown sessions subcommand '${sub}'. Available: register, list, reconcile`);
+      else if (sub === "compact") {
+        let sessionId = "";
+        let agentId = "cli-operator";
+        let targetTaskId: string | undefined;
+        let activeGoal: string | undefined;
+        let maxWords: number | undefined;
+        let maxTokens: number | undefined;
+        let isJson = false;
+
+        for (let i = 2; i < args.length; i++) {
+          const arg = args[i];
+          if (arg === "--session" || arg === "--session-id" || arg === "-s") {
+            sessionId = args[++i] || "";
+          } else if (arg === "--agent" || arg === "--agent-id" || arg === "-a") {
+            agentId = args[++i] || "";
+          } else if (arg === "--target-task" || arg === "--task") {
+            targetTaskId = args[++i];
+          } else if (arg === "--active-goal" || arg === "--goal") {
+            activeGoal = args[++i];
+          } else if (arg === "--words" || arg === "--max-words") {
+            maxWords = parseInt(args[++i], 10);
+          } else if (arg === "--tokens" || arg === "--max-tokens") {
+            maxTokens = parseInt(args[++i], 10);
+          } else if (arg === "--json") {
+            isJson = true;
+          }
+        }
+
+        if (!sessionId) {
+          throw new Error("Missing required argument '--session <sessionId>' for 'openmemory sessions compact'");
+        }
+
+        const res = storage.compactSession({
+          sessionId,
+          agentId,
+          targetTaskId,
+          activeGoal,
+          maxWords,
+          maxTokens,
+        });
+
+        if (isJson) {
+          return JSON.stringify(res, null, 2);
+        }
+
+        let out = `[Evocara CLI] Session Compaction & Pre-Compaction Checkpoint\n`;
+        out += `  Session ID:    ${res.sessionId}\n`;
+        out += `  Status:        ${res.status}\n`;
+        out += `  Compacted:     ${res.compacted ? "YES" : "NO"}\n`;
+        out += `  Checkpoint ID: ${res.checkpoint.checkpointId} (seq ${res.checkpoint.sequence})\n`;
+        out += `  Signature:     ${res.checkpoint.deterministicSignature}\n`;
+        out += `  Context Pack:  ${res.contextPack.status} (${res.contextPack.budget.consumedWords} words, ${res.contextPack.budget.consumedTokensEstimated} tokens)\n`;
+        if (res.warnings.length > 0) {
+          out += `  Warnings:\n${res.warnings.map(w => `    * ${w}`).join("\n")}\n`;
+        }
+        return out;
+      } else if (sub === "resume") {
+        let sessionId = "";
+        let agentId = "cli-operator";
+        let isJson = false;
+
+        for (let i = 2; i < args.length; i++) {
+          const arg = args[i];
+          if (arg === "--session" || arg === "--session-id" || arg === "-s") {
+            sessionId = args[++i] || "";
+          } else if (arg === "--agent" || arg === "--agent-id" || arg === "-a") {
+            agentId = args[++i] || "";
+          } else if (arg === "--json") {
+            isJson = true;
+          }
+        }
+
+        if (!sessionId) {
+          throw new Error("Missing required argument '--session <sessionId>' for 'openmemory sessions resume'");
+        }
+
+        const res = storage.resumeSession({ sessionId, agentId });
+
+        if (isJson) {
+          return JSON.stringify(res, null, 2);
+        }
+
+        let out = `[Evocara CLI] Session Resumed from Checkpoint & WorkstreamState\n`;
+        out += `  Session ID:    ${res.sessionId}\n`;
+        out += `  Resumed:       ${res.resumed ? "YES" : "NO"}\n`;
+        out += `  Resolution:    ${res.discrepancyResolution?.resolvedBy || "N/A"}\n`;
+        out += `  Explanation:   ${res.discrepancyResolution?.explanation || "N/A"}\n`;
+        if (res.checkpoint) {
+          out += `  Checkpoint ID: ${res.checkpoint.checkpointId} (seq ${res.checkpoint.sequence})\n`;
+        }
+        if (res.contextPack) {
+          out += `  Context Pack:  ${res.contextPack.status} (${res.contextPack.budget.consumedWords} words, ~${res.contextPack.budget.consumedTokensEstimated} tokens)\n`;
+        }
+        return out;
+      } else if (sub === "checkpoints" || sub === "list-checkpoints") {
+        let sessionId: string | undefined;
+        let isJson = false;
+
+        for (let i = 2; i < args.length; i++) {
+          const arg = args[i];
+          if (arg === "--session" || arg === "--session-id" || arg === "-s") {
+            sessionId = args[++i];
+          } else if (arg === "--json") {
+            isJson = true;
+          }
+        }
+
+        const checkpoints = storage.listSessionCheckpoints(sessionId);
+        if (isJson) {
+          return JSON.stringify(checkpoints, null, 2);
+        }
+        if (checkpoints.length === 0) {
+          return "[Evocara CLI] No session checkpoints found.";
+        }
+        let out = `[Evocara CLI] Persisted Session Checkpoints (${checkpoints.length}):\n`;
+        for (const chk of checkpoints) {
+          out += `  * [${chk.status}] ${chk.checkpointId} | Session: ${chk.sessionId} | Seq: ${chk.sequence} | Reason: ${chk.reason} | Created: ${chk.createdAt}\n`;
+        }
+        return out;
+      } else if (sub === "audit-checkpoint") {
+        let checkpointId = "";
+        let isJson = false;
+
+        for (let i = 2; i < args.length; i++) {
+          const arg = args[i];
+          if (arg === "--id" || arg === "--checkpoint-id" || arg === "-i") {
+            checkpointId = args[++i] || "";
+          } else if (arg === "--json") {
+            isJson = true;
+          }
+        }
+
+        if (!checkpointId) {
+          throw new Error("Missing required argument '--id <checkpointId>' for 'openmemory sessions audit-checkpoint'");
+        }
+
+        const audit = storage.auditSessionCheckpoint(checkpointId);
+        if (isJson) {
+          return JSON.stringify(audit, null, 2);
+        }
+        let out = `[Evocara CLI] Checkpoint Integrity Audit\n`;
+        out += `  Checkpoint ID:    ${audit.checkpointId}\n`;
+        out += `  Valid:            ${audit.isValid ? "YES" : "NO"}\n`;
+        out += `  Signature Match:  ${audit.signatureMatches ? "YES" : "NO"}\n`;
+        out += `  Corrupted:        ${audit.isCorrupted ? "YES" : "NO"}\n`;
+        out += `  Stale:            ${audit.isStale ? "YES" : "NO"}\n`;
+        out += `  Canonical Rev:    ${audit.canonicalStateRevision}\n`;
+        out += `  Checkpoint Rev:   ${audit.checkpointStateRevision}\n`;
+        if (audit.issues.length > 0) {
+          out += `  Issues:\n${audit.issues.map(iss => `    * ${iss}`).join("\n")}\n`;
+        }
+        return out;
+      }
+      throw new Error(`[OpenMemory CLI] Unknown sessions subcommand '${sub}'. Available: register, list, reconcile, compact, resume, checkpoints, audit-checkpoint`);
     }
     case "context": {
       const sub = args[1];
@@ -815,6 +1128,7 @@ export async function runCLI(args: string[] = process.argv.slice(2), rootDir?: s
         let agentId = "";
         let sessionId = "";
         let summary: string | undefined;
+        let evidence: string | undefined;
 
         for (let i = 2; i < args.length; i++) {
           const arg = args[i];
@@ -828,6 +1142,8 @@ export async function runCLI(args: string[] = process.argv.slice(2), rootDir?: s
             sessionId = args[++i] || "";
           } else if (arg === "--summary" || arg === "--result-summary") {
             summary = args[++i];
+          } else if (arg === "--evidence" || arg === "--evidence-reference") {
+            evidence = args[++i];
           }
         }
         if (!taskId && args[2] && !args[2].startsWith("-")) taskId = args[2];
@@ -844,7 +1160,7 @@ export async function runCLI(args: string[] = process.argv.slice(2), rootDir?: s
           throw new Error(`Invalid task status '${status}'. Must be one of: ${validStatuses.join(", ")}`);
         }
 
-        const updatedTask = storage.updateCoordinationTaskStatus(taskId, status as any, agentId, sessionId, summary);
+        const updatedTask = storage.updateCoordinationTaskStatus(taskId, status as any, agentId, sessionId, summary, evidence);
         return `[OpenMemory CLI] Task '${taskId}' updated successfully! Status: ${updatedTask.status}`;
       } else if (sub === "list" || !sub) {
         let status: string | undefined;
@@ -863,8 +1179,82 @@ export async function runCLI(args: string[] = process.argv.slice(2), rootDir?: s
           return "[OpenMemory CLI] No coordination tasks found matching filters.";
         }
         return `[OpenMemory CLI] Coordination Tasks (${tasks.length}):\n${JSON.stringify(tasks, null, 2)}`;
+      } else if (sub === "delegate") {
+        let taskId = "";
+        let toAgentId = "";
+        let toSessionId: string | undefined;
+        let fromAgentId: string | undefined;
+        let fromSessionId: string | undefined;
+        let reason: string | undefined;
+
+        for (let i = 2; i < args.length; i++) {
+          const arg = args[i];
+          if (arg === "--id" || arg === "--task-id") taskId = args[++i] || "";
+          else if (arg === "--to-agent" || arg === "--to") toAgentId = args[++i] || "";
+          else if (arg === "--to-session") toSessionId = args[++i];
+          else if (arg === "--from-agent" || arg === "--from") fromAgentId = args[++i];
+          else if (arg === "--from-session") fromSessionId = args[++i];
+          else if (arg === "--reason" || arg === "-r") reason = args[++i];
+        }
+        if (!taskId && args[2] && !args[2].startsWith("-")) taskId = args[2];
+        if (!toAgentId && args[3] && !args[3].startsWith("-")) toAgentId = args[3];
+
+        if (!taskId || !toAgentId) {
+          throw new Error("Missing required arguments for 'openmemory task delegate': <taskId> --to-agent <agentId>");
+        }
+
+        const res = storage.delegateCoordinationTask({
+          taskId,
+          toAgentId,
+          toSessionId,
+          fromAgentId,
+          fromSessionId,
+          reason,
+          callerAgentId: fromAgentId || "SYSTEM",
+          callerSessionId: fromSessionId,
+        });
+
+        if (!res.success) {
+          throw new Error(`Failed to delegate task '${taskId}': ${res.reason}`);
+        }
+        return `[OpenMemory CLI] Task '${taskId}' delegated successfully to '${toAgentId}'! Status: ${res.task?.status}`;
+      } else if (sub === "sync") {
+        let direction: "bi" | "coordination_to_workstream" | "workstream_to_coordination" = "bi";
+        let dryRun = false;
+        let projectId: string | undefined;
+
+        for (let i = 2; i < args.length; i++) {
+          const arg = args[i];
+          if (arg === "--direction" || arg === "-d") {
+            const val = args[++i];
+            if (val === "coordination_to_workstream" || val === "workstream_to_coordination" || val === "bi") {
+              direction = val;
+            }
+          } else if (arg === "--dry-run") {
+            dryRun = true;
+          } else if (arg === "--project" || arg === "--project-id") {
+            projectId = args[++i];
+          }
+        }
+
+        const res = storage.syncTaskGraphWithWorkstream({
+          direction,
+          dryRun,
+          projectId,
+        });
+
+        const isJson = args.includes("--json") || args.includes("-j");
+        if (isJson) {
+          return JSON.stringify(res, null, 2);
+        }
+        return `[OpenMemory CLI] Task Graph Synchronization (${res.success ? "SUCCESS" : "FAILED"}):
+  Direction: ${res.direction}
+  Project: ${res.projectId}
+  Coordination Tasks Synced: ${res.syncedCoordinationTasks} (Created: ${res.createdCoordinationTasks.length}, Updated: ${res.updatedCoordinationTasks.length})
+  Workstream Tasks Synced:   ${res.syncedWorkstreamTasks} (Created: ${res.createdWorkstreamTasks.length}, Updated: ${res.updatedWorkstreamTasks.length})
+  Cycles Detected:           ${res.cyclesDetected ? "YES" : "NO"}`;
       }
-      throw new Error(`[OpenMemory CLI] Unknown task subcommand '${sub}'. Available: create, claim, update, list`);
+      throw new Error(`[OpenMemory CLI] Unknown task subcommand '${sub}'. Available: create, claim, update, delegate, sync, list`);
     }
     case "logs": {
       const sub = args[1];
@@ -881,55 +1271,274 @@ export async function runCLI(args: string[] = process.argv.slice(2), rootDir?: s
         const res = storage.rotateEventLogs(maxSizeBytes, maxArchiveFiles);
         return `[OpenMemory CLI] Event Logs Rotation:\n  Rotated: ${res.rotated ? "YES" : "NO"}\n  Detail: ${res.archivedFile || res.reason}`;
       } else if (sub === "compact") {
-        let maxSizeBytes: number | undefined = undefined;
-        let maxEvents: number | undefined = undefined;
-        let maxArchiveFiles: number | undefined = undefined;
+          let maxSizeBytes: number | undefined = undefined;
+          let maxEvents: number | undefined = undefined;
+          let maxArchiveFiles: number | undefined = undefined;
+          let force: boolean = false;
 
-        for (let i = 2; i < args.length; i++) {
-          const arg = args[i];
-          if (arg === "--max-size" || arg === "--max-bytes") maxSizeBytes = parseInt(args[++i], 10);
-          else if (arg === "--max-events") maxEvents = parseInt(args[++i], 10);
-          else if (arg === "--max-archives") maxArchiveFiles = parseInt(args[++i], 10);
-        }
+          for (let i = 2; i < args.length; i++) {
+            const arg = args[i];
+            if (arg === "--max-size" || arg === "--max-bytes") maxSizeBytes = parseInt(args[++i], 10);
+            else if (arg === "--max-events") maxEvents = parseInt(args[++i], 10);
+            else if (arg === "--max-archives") maxArchiveFiles = parseInt(args[++i], 10);
+            else if (arg === "--force" || arg === "-f") force = true;
+          }
 
-        const override: any = {};
-        if (maxSizeBytes !== undefined) override.maxSizeBytes = maxSizeBytes;
-        if (maxEvents !== undefined) override.maxEvents = maxEvents;
-        if (maxArchiveFiles !== undefined) override.maxArchiveFiles = maxArchiveFiles;
+          const override: any = {};
+          if (maxSizeBytes !== undefined) override.maxSizeBytes = maxSizeBytes;
+          if (maxEvents !== undefined) override.maxEvents = maxEvents;
+          if (maxArchiveFiles !== undefined) override.maxArchiveFiles = maxArchiveFiles;
+          if (force) override.force = true;
 
-        const res = storage.compactEventLogs(override);
-        return `[OpenMemory CLI] Event Logs Compaction:
+          const res = storage.compactEventLogs(override);
+          return `[OpenMemory CLI] Event Logs Compaction:
   Compacted: ${res.compacted ? "YES" : "NO"}
   Events: ${res.eventsBefore} -> ${res.eventsAfter}
   Essential Preserved: ${res.essentialPreserved}
   Pruned: ${res.prunedEvents}
   Archived: ${res.archivedFile || "None"}
   Detail: ${res.reason || "Success"}`;
-      } else if (sub === "policy") {
-        const pol = storage.getEventRetentionPolicy();
-        return JSON.stringify(pol, null, 2);
-      } else if (sub === "audit") {
-        const audit = (storage as any).eventLogger.auditEventLogIntegrity();
-        return `[OpenMemory CLI] Event Log Integrity Audit:
+        } else if (sub === "policy") {
+          let isReset = false;
+          let isSet = false;
+          let maxSizeBytes: number | undefined;
+          let maxEvents: number | undefined;
+          let maxArchiveFiles: number | undefined;
+          let preserveEssential: boolean | undefined;
+
+          for (let i = 2; i < args.length; i++) {
+            const arg = args[i];
+            if (arg === "--reset") isReset = true;
+            else if (arg === "--set") isSet = true;
+            else if (arg === "--max-size" || arg === "--max-bytes") maxSizeBytes = parseInt(args[++i], 10);
+            else if (arg === "--max-events") maxEvents = parseInt(args[++i], 10);
+            else if (arg === "--max-archives") maxArchiveFiles = parseInt(args[++i], 10);
+            else if (arg === "--preserve-essential") preserveEssential = args[++i] !== "false";
+          }
+
+          if (isReset) {
+            storage.resetEventRetentionPolicy();
+            return `[OpenMemory CLI] Event Retention Policy reset to defaults:\n${JSON.stringify(storage.getEventRetentionPolicy(), null, 2)}`;
+          }
+
+          if (isSet || maxSizeBytes !== undefined || maxEvents !== undefined || maxArchiveFiles !== undefined || preserveEssential !== undefined) {
+            const update: any = {};
+            if (maxSizeBytes !== undefined) update.maxSizeBytes = maxSizeBytes;
+            if (maxEvents !== undefined) update.maxEvents = maxEvents;
+            if (maxArchiveFiles !== undefined) update.maxArchiveFiles = maxArchiveFiles;
+            if (preserveEssential !== undefined) update.preserveEssentialEvents = preserveEssential;
+            storage.setEventRetentionPolicy(update);
+            return `[OpenMemory CLI] Event Retention Policy updated & persisted:\n${JSON.stringify(storage.getEventRetentionPolicy(), null, 2)}`;
+          }
+
+          const pol = storage.getEventRetentionPolicy();
+          return JSON.stringify(pol, null, 2);
+        } else if (sub === "audit") {
+          const isJson = args.includes("--json") || args.includes("-j");
+          const audit = storage.auditEventLogIntegrity();
+          if (isJson) {
+            return JSON.stringify(audit, null, 2);
+          }
+          return `[OpenMemory CLI] Event Log Integrity Audit:
   Total Lines: ${audit.totalLines}
   Valid Lines: ${audit.validLines}
-  Corrupt Lines: ${audit.corruptLines}`;
-      } else if (sub === "clean-temp") {
-        const cleaned = storage.cleanStaleEventTempFiles(0);
-        return `[OpenMemory CLI] Stale Temp Files Cleaned: ${cleaned}`;
+  Corrupt Lines: ${audit.corruptLines}
+  Size (bytes): ${audit.sizeBytes}
+  Essential Events: ${audit.essentialEventsCount}
+  Transient Events: ${audit.transientEventsCount}
+  Meta Events: ${audit.metaEventsCount}
+  Retention Breached: ${audit.exceedsRetentionSize ? "SIZE_LIMIT" : audit.exceedsRetentionEvents ? "EVENT_COUNT_LIMIT" : "NO"}
+  Stale Temp Files: ${audit.staleTempFilesCount}
+  Quarantined Files: ${audit.quarantinedFilesCount}
+  Archive Files: ${audit.archiveFilesCount}`;
+        } else if (sub === "repair") {
+          const res = storage.repairEventLog();
+          return `[OpenMemory CLI] Event Log Repair:
+  Repaired: ${res.repaired ? "YES" : "NO (No corrupt lines)"}
+  Quarantined Lines: ${res.quarantinedLinesCount}
+  Quarantine File: ${res.quarantineFile || "None"}`;
+        } else if (sub === "clean-temp") {
+          let maxAgeMs = 0;
+          for (let i = 2; i < args.length; i++) {
+            if (args[i] === "--max-age-ms") maxAgeMs = parseInt(args[++i], 10) || 0;
+          }
+          const cleaned = storage.cleanStaleEventTempFiles(maxAgeMs);
+          return `[OpenMemory CLI] Stale Temp Files Cleaned: ${cleaned}`;
+        }
+        throw new Error(`[OpenMemory CLI] Unknown logs subcommand '${sub}'. Available: rotate, compact, policy, audit, repair, clean-temp`);
       }
-      throw new Error(`[OpenMemory CLI] Unknown logs subcommand '${sub}'. Available: rotate, compact, policy, audit, clean-temp`);
+    case "telemetry":
+    case "metrics": {
+      return "[Evocara] Subcommand 'telemetry'/'metrics' has been decommissioned under ADR-EVO-14: federated complexity removed to protect core local-first architecture.";
+    }
+    case "doctor": {
+      const isJson = args.includes("--json") || args.includes("-j");
+      const isFix = args.includes("--fix");
+      const isDryRun = args.includes("--dry-run");
+      const isConfirm = args.includes("--confirm") || args.includes("--yes") || args.includes("-y");
+
+      if (isFix) {
+        const fixReport = storage.runDoctorFix({
+          dryRun: isDryRun,
+          confirm: isConfirm,
+          scanRoot: rootDir,
+        });
+
+        if (isJson) {
+          return JSON.stringify(fixReport, null, 2);
+        }
+
+        let out = `[Evocara Doctor --fix Report]\n`;
+        out += `  Timestamp:       ${fixReport.timestamp}\n`;
+        out += `  Mode:            ${fixReport.dryRun ? "DRY-RUN (no disk modifications)" : "LIVE EXECUTION"}\n`;
+        if (fixReport.backupCreated) {
+          out += `  Backup Snapshot: ${fixReport.backupCreated}\n`;
+        }
+        out += `  Planned Actions: ${fixReport.actionsPlanned}\n`;
+        out += `  Executed:        ${fixReport.actionsExecuted}\n`;
+        out += `  Skipped:         ${fixReport.actionsSkipped}\n`;
+        out += `  Blocked:         ${fixReport.actionsBlocked}\n\n`;
+
+        out += `[Action Details]:\n`;
+        for (const det of fixReport.details) {
+          out += `  * [${det.status}] (${det.category}) ${det.subsystem}: ${det.description}\n`;
+          if (det.message) {
+            out += `      ${det.message}\n`;
+          }
+        }
+
+        if (fixReport.postFixDoctorReport) {
+          out += `\n[Post-Fix Status]: ${fixReport.postFixDoctorReport.overallStatus}\n`;
+        }
+        return out;
+      }
+
+      const report = storage.runDoctor(rootDir);
+      if (isJson) {
+        return JSON.stringify(report, null, 2);
+      }
+      let out = `[OpenMemory CLI] System Doctor Report (${report.overallStatus}):\n`;
+      out += `  Workspace Root: ${report.workspaceRoot}\n`;
+      out += `  Project:        ${report.projectName}\n`;
+      out += `  Timestamp:      ${report.timestamp}\n\n`;
+      out += `[Subsystem Verification]:\n`;
+      out += `  * [${report.subsystems.manifest.passed ? "PASS" : "FAIL"}] Manifest:          ${report.subsystems.manifest.message}\n`;
+      out += `  * [${report.subsystems.projectState.passed ? "PASS" : "FAIL"}] Project State:     ${report.subsystems.projectState.message}\n`;
+      out += `  * [${report.subsystems.handoff.passed ? "PASS" : "FAIL"}] Continuity Handoff: ${report.subsystems.handoff.message}\n`;
+      out += `  * [${report.subsystems.concurrencyLocks.passed ? "PASS" : "FAIL"}] Advisory Locks:     ${report.subsystems.concurrencyLocks.message}\n`;
+      out += `  * [${report.subsystems.sqliteLifecycle.passed ? "PASS" : "FAIL"}] SQLite Lifecycle:   ${report.subsystems.sqliteLifecycle.message}\n`;
+      out += `  * [${report.subsystems.telemetryLogs.passed ? "PASS" : "FAIL"}] Telemetry Events:   ${report.subsystems.telemetryLogs.message}\n`;
+
+      const ki = report.subsystems.knowledgeIntegrity;
+      const kiMark = ki.valid ? "PASS" : "FAIL";
+      out += `  * [${kiMark}] Knowledge Integrity: ${ki.totalItems} items across ${ki.totalResearches} researches (${ki.issues.length} issue(s))\n`;
+      if (ki.issues.length > 0) {
+        for (const iss of ki.issues.slice(0, 10)) {
+          out += `      - [${iss.severity}:${iss.code}] ${iss.message}\n`;
+        }
+        if (ki.issues.length > 10) {
+          out += `      - ... and ${ki.issues.length - 10} more issues.\n`;
+        }
+      }
+
+      if (report.recommendations.length > 0) {
+        out += `\n[Actionable Recommendations]:\n`;
+        for (const rec of report.recommendations) {
+          out += `  - ${rec}\n`;
+        }
+      } else {
+        out += `\n[Status]: All subsystems healthy. System is operating normally.\n`;
+      }
+      return out;
+    }
+    case "onboard": {
+      const isJson = args.includes("--json") || args.includes("-j");
+      let adapter: any = "opencode";
+      let budget: any = "balanced";
+      let telemetry = true;
+      let projectName = "";
+
+      for (let i = 1; i < args.length; i++) {
+        const arg = args[i];
+        if (arg === "--adapter") {
+          adapter = (args[++i] || "opencode").toLowerCase();
+        } else if (arg === "--budget") {
+          budget = (args[++i] || "balanced").toLowerCase();
+        } else if (arg === "--telemetry") {
+          const val = (args[++i] || "enable").toLowerCase();
+          telemetry = val !== "disable" && val !== "false" && val !== "off";
+        } else if (arg === "--project-name" || arg === "--project") {
+          projectName = args[++i] || "";
+        }
+      }
+
+      let tuningMode: "CONSERVATIVE" | "BALANCED" | "AGGRESSIVE" = "BALANCED";
+      if (budget === "conservative") tuningMode = "CONSERVATIVE";
+      else if (budget === "aggressive") tuningMode = "AGGRESSIVE";
+
+      const res = storage.onboardProject({
+        projectName: projectName || undefined,
+        adapter,
+        tuningMode,
+        allowTelemetry: telemetry,
+        nonInteractive: args.includes("--non-interactive"),
+      });
+
+      if (isJson) {
+        return JSON.stringify(res, null, 2);
+      }
+
+      let out = `[Evocara Onboarding Complete]\n`;
+      out += `  Project:          ${res.projectName}\n`;
+      out += `  Selected Adapter: ${res.selectedAdapter}\n`;
+      out += `  Budget Tuning:    ${tuningMode}\n`;
+      out += `  Telemetry:        ${telemetry ? "Enabled" : "Disabled"}\n\n`;
+      out += `[Initialized Components]:\n`;
+      for (const p of res.initializedPaths) {
+        out += `  - ${p}\n`;
+      }
+      out += `\n[Effective Policy]:\n`;
+      for (const s of (res.effectivePolicy?.precedenceSummary || [])) {
+        out += `  ${s}\n`;
+      }
+      out += `\nQuick Start:\n`;
+      out += `  Run 'evocara status' to verify working memory state.\n`;
+      out += `  Run 'evocara context-pack' to inspect generated agent context.\n`;
+      return out;
+    }
+    case "policy":
+    case "workspace":
+    case "federation":
+    case "subscribe":
+    case "topology":
+    case "contracts":
+    case "consensus":
+    case "git-hooks":
+    case "migration":
+    case "continuity":
+    case "semantic-index":
+    case "agents":
+    case "workflow":
+    case "conflicts":
+    case "policy-synthesis":
+    case "bottlenecks":
+    case "adaptive-workflow":
+    case "policy-promotion":
+    case "policy-consensus":
+    case "policy-lineage":
+    case "policy-audit": {
+      return "[Evocara Notice] Subsystem '" + command + "' was retired in WO-EVO-21. Evocara maintains a local-first memory layer; distributed federation, Byzantine consensus, and multi-agent workflow orchestration were desincorporated per ADR-EVO-14.";
     }
     case "version":
     case "--version":
     case "-v": {
-      return "Evocara (formerly OpenMemory) v0.4.0 (package: evocara@0.4.0)";
+      return "Evocara (formerly OpenMemory) v1.0.0 (package: evocara@1.0.0)";
     }
     case "help":
     case "--help":
     case "-h":
     default: {
-      return `[Evocara / OpenMemory CLI] Usage: evocara <command> (or: openmemory <command>)\nCommands: status, stage, approve, report, roadmap, phase, oss, install, setup, uninstall, backup, list-backups, restore, health, diagnostics, cleanup, query, record, migrate, adr, locks, sqlite, sessions, context, task, logs, tms, version`;
+      return `[Evocara / OpenMemory CLI] Usage: evocara <command> (or: openmemory <command>)\nCommands: status, stage, approve, report, roadmap, phase, oss, install, setup, uninstall, backup, list-backups, restore, health, diagnostics, cleanup, query, record, migrate, adr, locks, sqlite, sessions, context, context-pack, task, logs, tms, doctor, lineage, workstream, telemetry, onboard, version`;
     }
   }
 }

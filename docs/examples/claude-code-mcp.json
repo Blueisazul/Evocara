@@ -1,0 +1,15 @@
+{
+  "mcpServers": {
+    "evocara": {
+      "command": "node",
+      "args": [
+        "node_modules/evocara/dist/mcp.js"
+      ],
+      "env": {
+        "EVOCARA_MCP_PROFILE": "curated",
+        "EVOCARA_MCP_PREFIX": "dual"
+      }
+    }
+  }
+}
+

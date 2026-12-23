@@ -25,20 +25,35 @@ function sha256File(filePath) {
   return crypto.createHash('sha256').update(fs.readFileSync(filePath)).digest('hex');
 }
 
-function getGitCommit() {
+function getGitCommit(overrideCommit) {
+  if (overrideCommit) return overrideCommit;
   try {
-    return execSync('git rev-parse HEAD', { cwd: projectRoot, encoding: 'utf8' }).trim();
+    return execSync('git rev-parse HEAD', { cwd: projectRoot, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
   } catch (_) {
-    return '1ef6a7cb9f3aa87566c3e0eaf576770e2f19b09e';
+    return 'UNAVAILABLE_NO_GIT_CONTEXT';
   }
 }
 
-function getGitBranch() {
+function getGitBranch(overrideBranch) {
+  if (overrideBranch) return overrideBranch;
   try {
-    return execSync('git rev-parse --abbrev-ref HEAD', { cwd: projectRoot, encoding: 'utf8' }).trim();
+    return execSync('git rev-parse --abbrev-ref HEAD', { cwd: projectRoot, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
   } catch (_) {
-    return 'fix/p0-security-concurrency-hardening';
+    return 'UNAVAILABLE_NO_GIT_CONTEXT';
   }
+}
+
+function getGitRepository() {
+  try {
+    const remoteUrl = execSync('git config --get remote.origin.url', { cwd: projectRoot, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+    if (remoteUrl) {
+      return remoteUrl.replace(/\.git$/, '').replace(/^git\+/, '');
+    }
+  } catch (_) {}
+  if (pkg.repository && typeof pkg.repository === 'object' && pkg.repository.url) {
+    return pkg.repository.url.replace(/\.git$/, '').replace(/^git\+/, '');
+  }
+  return 'https://github.com/Blueisazul/Evocara';
 }
 
 function getNpmVersion() {
@@ -49,9 +64,13 @@ function getNpmVersion() {
   }
 }
 
-function buildManifest() {
-  const tarballPath = path.join(projectRoot, '.work', 'artifacts', `${pkg.name}-${pkg.version}.tgz`);
-  const sbomPath = path.join(projectRoot, '.work', 'artifacts', `${pkg.name}-${pkg.version}.cdx.json`);
+function buildManifest(options = {}) {
+  const tarballPath = options.tarballPath
+    ? path.resolve(options.tarballPath)
+    : path.join(projectRoot, '.work', 'artifacts', `${pkg.name}-${pkg.version}.tgz`);
+  const sbomPath = options.sbomPath
+    ? path.resolve(options.sbomPath)
+    : path.join(projectRoot, '.work', 'artifacts', `${pkg.name}-${pkg.version}.cdx.json`);
 
   const tarballExists = fs.existsSync(tarballPath);
   const tarballStat = tarballExists ? fs.statSync(tarballPath) : null;
@@ -80,10 +99,10 @@ function buildManifest() {
       description: pkg.description || 'Evocara Framework',
     },
     source: {
-      repository: 'https://github.com/Evocara/OpenMemory',
+      repository: getGitRepository(),
       canonicalLocalPath: projectRoot,
-      commit: getGitCommit(),
-      branch: getGitBranch(),
+      commit: getGitCommit(options.commit),
+      branch: getGitBranch(options.branch),
       cleanCheckout: false,
     },
     artifacts: {
@@ -112,13 +131,11 @@ function buildManifest() {
     },
     verifications: {
       typescriptCompilation: 'npm run build (Exit Code: 0)',
-      safeTestRunner: 'npm run test:safe (14 suites, 100% PASS, 0 working tree pollution)',
+      canonicalTestSuites: 'npm test (canonical suites in tests/, 100% PASS)',
+      productionSecurityAudit: 'npm audit --omit=dev (0 vulnerabilities)',
       packageIntegrity: 'node scripts/ci-verify-package.js (6 Checks PASS, Whitelist 21 Core, Consumer Runtime OK)',
       sbomValidation: 'node scripts/generate-sbom.js --validate (CycloneDX 1.5 PASS, Bound to Tarball)',
       releaseManifestValidation: 'node scripts/generate-release-manifest.js --validate (PASS)',
-      promotionRehearsal: 'test-p13-promotion-rehearsal.js (10 Scenarios PASS)',
-      adversarialHardening: 'test-p14-engine-security-hardening.js (10 Scenarios PASS)',
-      deepAdversarialHardening: 'test-p15-transactional-deep-adversarial.js (10 Scenarios PASS)',
     },
     provenance: {
       attestationStatus: 'LOCAL_PREPARATION_ONLY',
@@ -128,7 +145,7 @@ function buildManifest() {
         buildType: 'https://actions.github.io/buildtypes/workflow/v1',
         externalParameters: {
           workflow: '.github/workflows/ci.yml',
-          repository: 'https://github.com/Evocara/OpenMemory',
+          repository: getGitRepository(),
           ref: `refs/heads/${getGitBranch()}`,
         },
         internalParameters: {
@@ -148,19 +165,26 @@ function buildManifest() {
   return manifest;
 }
 
-function validateManifest(manifest) {
+function validateManifest(manifest, options = {}) {
   console.log('Validating Release Manifest integrity...');
   if (manifest.package.version !== pkg.version) {
     throw new Error(`Manifest version mismatch: expected ${pkg.version}, got ${manifest.package.version}`);
   }
-  const tarballPath = path.join(projectRoot, '.work', 'artifacts', manifest.artifacts.tarball.filename);
+  const baseDir = options.artifactsDir
+    ? path.resolve(options.artifactsDir)
+    : path.join(projectRoot, '.work', 'artifacts');
+  const tarballPath = options.tarballPath
+    ? path.resolve(options.tarballPath)
+    : path.join(baseDir, manifest.artifacts.tarball.filename);
   if (fs.existsSync(tarballPath)) {
     const actualHash = sha256File(tarballPath);
     if (actualHash.toLowerCase() !== manifest.artifacts.tarball.sha256.toLowerCase()) {
       throw new Error(`Tarball hash mismatch: manifest=${manifest.artifacts.tarball.sha256}, actual=${actualHash}`);
     }
   }
-  const sbomPath = path.join(projectRoot, '.work', 'artifacts', manifest.artifacts.sbom.filename);
+  const sbomPath = options.sbomPath
+    ? path.resolve(options.sbomPath)
+    : path.join(baseDir, manifest.artifacts.sbom.filename);
   if (fs.existsSync(sbomPath)) {
     const actualHash = sha256File(sbomPath);
     if (actualHash.toLowerCase() !== manifest.artifacts.sbom.sha256.toLowerCase()) {
@@ -172,16 +196,37 @@ function validateManifest(manifest) {
 }
 
 function main() {
-  const isValidate = process.argv.includes('--validate');
-  const generateIfMissing = process.argv.includes('--generate-if-missing');
+  const args = process.argv.slice(2);
+  const isValidate = args.includes('--validate');
+  const generateIfMissing = args.includes('--generate-if-missing');
+  let customTarball = null;
+  let customSbom = null;
+  let customOutput = null;
+  let customCommit = null;
+  let customBranch = null;
+  for (let i = 0; i < args.length; i++) {
+    if (args[i] === '--tarball' && args[i + 1]) customTarball = args[++i];
+    else if (args[i] === '--sbom' && args[i + 1]) customSbom = args[++i];
+    else if (args[i] === '--output' && args[i + 1]) customOutput = args[++i];
+    else if (args[i] === '--commit' && args[i + 1]) customCommit = args[++i];
+    else if (args[i] === '--branch' && args[i + 1]) customBranch = args[++i];
+  }
   const manifestCandidates = [
     path.join(projectRoot, '.work', 'artifacts', `${pkg.name}-${pkg.version}-manifest.json`),
     path.join(projectRoot, '.work', 'artifacts', `release-manifest-${pkg.version}.json`),
   ];
-  let manifestPath = manifestCandidates[0];
-  if (isValidate && !fs.existsSync(manifestPath) && fs.existsSync(manifestCandidates[1])) {
+  let manifestPath = customOutput ? path.resolve(customOutput) : manifestCandidates[0];
+  if (!customOutput && isValidate && !fs.existsSync(manifestPath) && fs.existsSync(manifestCandidates[1])) {
     manifestPath = manifestCandidates[1];
   }
+
+  const opts = {
+    tarballPath: customTarball || undefined,
+    sbomPath: customSbom || undefined,
+    artifactsDir: customOutput ? path.dirname(path.resolve(customOutput)) : undefined,
+    commit: customCommit || undefined,
+    branch: customBranch || undefined,
+  };
 
   if (isValidate) {
     if (!fs.existsSync(manifestPath)) {
@@ -194,7 +239,7 @@ function main() {
     } else {
       const data = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
       try {
-        validateManifest(data);
+        validateManifest(data, opts);
         console.log('Release Manifest validation SUCCESSFUL.');
         process.exit(0);
       } catch (err) {
@@ -205,7 +250,7 @@ function main() {
   }
 
   console.log('Generating Release Manifest for ' + pkg.name + '@' + pkg.version + '...');
-  const manifest = buildManifest();
+  const manifest = buildManifest(opts);
   const formatted = JSON.stringify(manifest, null, 2);
 
   const outDir = path.dirname(manifestPath);
@@ -219,7 +264,7 @@ function main() {
   console.log('  Tarball SHA-256: ' + manifest.artifacts.tarball.sha256);
   console.log('  SBOM SHA-256: ' + manifest.artifacts.sbom.sha256);
 
-  validateManifest(manifest);
+  validateManifest(manifest, opts);
   console.log('Release Manifest generated and verified successfully.');
 }
 

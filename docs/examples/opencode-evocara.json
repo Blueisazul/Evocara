@@ -1,0 +1,32 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "plugin": [
+    ".opencode/plugins/openmemory.ts"
+  ],
+  "mcp": {
+    "evocara": {
+      "type": "local",
+      "command": [
+        "node",
+        "node_modules/evocara/dist/mcp.js"
+      ],
+      "environment": {
+        "EVOCARA_MCP_PROFILE": "curated",
+        "EVOCARA_MCP_PREFIX": "dual"
+      }
+    }
+  },
+  "mcpServers": {
+    "evocara": {
+      "command": "node",
+      "args": [
+        "node_modules/evocara/dist/mcp.js"
+      ],
+      "description": "Evocara Deterministic Persistent Memory & Stage Governance MCP Server",
+      "env": {
+        "EVOCARA_MCP_PROFILE": "curated",
+        "EVOCARA_MCP_PREFIX": "dual"
+      }
+    }
+  }
+}

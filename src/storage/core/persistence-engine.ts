@@ -48,6 +48,63 @@ export function isProcessDead(pid: number | undefined): boolean {
   }
 }
 
+/**
+ * Robust Atomic File Writer (DEBT-PER-01 / PERSIST-001)
+ * Single-file atomic replacement mechanism: content -> temp file -> fsyncSync -> fs.renameSync
+ * Hardened for Windows EPERM/EBUSY/EACCES retry without CPU spin-lock (using Atomics.wait)
+ */
+export function robustAtomicWriteFileSync(targetPath: string, content: string): void {
+  let tempPath: string | null = null;
+  try {
+    const dir = path.dirname(targetPath);
+    if (!fs.existsSync(dir)) {
+      fs.mkdirSync(dir, { recursive: true });
+    }
+    tempPath = `${targetPath}.${Date.now()}.${Math.random().toString(36).substring(2, 8)}.tmp`;
+    const fd = fs.openSync(tempPath, "w");
+    try {
+      fs.writeFileSync(fd, content, "utf-8");
+      fs.fsyncSync(fd);
+    } finally {
+      fs.closeSync(fd);
+    }
+    let attempts = 0;
+    while (true) {
+      try {
+        fs.renameSync(tempPath, targetPath);
+        break;
+      } catch (err: any) {
+        attempts++;
+        const retryable = err && (err.code === "EPERM" || err.code === "EBUSY" || err.code === "EACCES");
+        if (attempts >= 25 || !retryable) {
+          throw err;
+        }
+        // Non-blocking OS sleep for Windows retry (replaces busy while loop)
+        sleepSync(15);
+      }
+    }
+
+    // Flush directory metadata where supported (POSIX durability guarantee)
+    try {
+      const dirFd = fs.openSync(dir, "r");
+      try {
+        fs.fsyncSync(dirFd);
+      } finally {
+        fs.closeSync(dirFd);
+      }
+    } catch (_) {
+      // Ignored on Windows / platforms where directory fsync is unsupported (EISDIR/EPERM)
+    }
+  } catch (err) {
+    if (tempPath && fs.existsSync(tempPath)) {
+      try {
+        fs.unlinkSync(tempPath);
+      } catch (_) {}
+    }
+    throw new Error(`Atomic write failed for target ${targetPath}: ${(err as Error).message}`);
+  }
+}
+
 export class PersistenceEngine {
   private paths: PersistenceEnginePaths;
   private currentTransactionToken: string | null = null;
@@ -87,55 +144,46 @@ export class PersistenceEngine {
    */
   public atomicWriteFileSync(targetPath: string, content: string): void {
     this.ensureStorageStructure();
-    const tempPath = `${targetPath}.${Date.now()}.${Math.random().toString(36).substring(2, 8)}.tmp`;
-    try {
-      const fd = fs.openSync(tempPath, "w");
-      try {
-        fs.writeFileSync(fd, content, "utf-8");
-        fs.fsyncSync(fd);
-      } finally {
-        fs.closeSync(fd);
-      }
-      let attempts = 0;
-      while (true) {
-        try {
-          fs.renameSync(tempPath, targetPath);
-          break;
-        } catch (err: any) {
-          attempts++;
-          const retryable = err && (err.code === "EPERM" || err.code === "EBUSY" || err.code === "EACCES");
-          if (attempts >= 25 || !retryable) {
-            throw err;
-          }
-          // Non-blocking OS sleep for Windows retry (replaces busy while loop)
-          sleepSync(15);
-        }
-      }
-
-      // Flush directory metadata where supported (POSIX durability guarantee)
-      try {
-        const dirFd = fs.openSync(path.dirname(targetPath), "r");
-        try {
-          fs.fsyncSync(dirFd);
-        } finally {
-          fs.closeSync(dirFd);
-        }
-      } catch (_) {
-        // Ignored on Windows / platforms where directory fsync is unsupported (EISDIR/EPERM)
-      }
-    } catch (err) {
-      if (fs.existsSync(tempPath)) {
-        try {
-          fs.unlinkSync(tempPath);
-        } catch (_) {}
-      }
-      throw new Error(`Atomic write failed for target ${targetPath}: ${(err as Error).message}`);
-    }
+    robustAtomicWriteFileSync(targetPath, content);
   }
 
   /**
    * Detailed advisory lock acquisition with atomic stale lock recovery & token generation (F12.3-E)
    */
+  public getLocksDir(): string {
+    return this.paths.locksDir;
+  }
+
+  public acquireLockWithWait(
+    resourceKey: string,
+    agentId: string,
+    ttlMs: number = 5000,
+    maxWaitMs: number = 5000
+  ): LockResult {
+    const start = Date.now();
+    let lockRes: LockResult = { acquired: false };
+    let attempt = 0;
+    const sharedBuf = new Int32Array(new SharedArrayBuffer(4));
+
+    while (Date.now() - start <= maxWaitMs) {
+      lockRes = this.tryAcquireLockDetailed(resourceKey, agentId, ttlMs);
+      if (lockRes.acquired) return lockRes;
+
+      attempt++;
+      const baseWait = Math.min(50, Math.floor(5 * Math.pow(1.3, attempt)));
+      const jitter = Math.floor(Math.random() * 10);
+      const sleepMs = Math.max(5, baseWait + jitter);
+
+      try {
+        Atomics.wait(sharedBuf, 0, 0, sleepMs);
+      } catch (_) {
+        const waitTarget = Date.now() + sleepMs;
+        while (Date.now() < waitTarget) {}
+      }
+    }
+    return lockRes;
+  }
+
   public tryAcquireLockDetailed(resourceKey: string, agentId: string, ttlMs: number = 5000): LockResult {
     this.ensureStorageStructure();
     const sanitizedKey = resourceKey.replace(/[^a-zA-Z0-9_-]/g, "_");

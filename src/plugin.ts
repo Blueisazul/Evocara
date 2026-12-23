@@ -19,7 +19,7 @@ import { StageEngine } from "./stage-engine";
 export const OpenMemoryPlugin: Plugin = async ({ client, project, $, directory, worktree }) => {
   const rootDir = directory || worktree || process.cwd();
   const storage = new StorageEngine(rootDir);
-  const stageEngine = new StageEngine(rootDir);
+  const stageEngine = new StageEngine(storage);
 
   // Initialize storage structure non-destructively on plugin load
   storage.ensureStorageStructure();
@@ -107,7 +107,7 @@ export const OpenMemoryPlugin: Plugin = async ({ client, project, $, directory, 
     // EVENT STREAM LISTENER (F12.3-D Session Lifecycle Synchronization)
     // Stateless per-event session identity resolution with StorageEngine facade.
     // -------------------------------------------------------------
-    event: async ({ event }: { event: { type: string; [key: string]: unknown } }) => {
+    event: async ({ event }: { event: { type: string;[key: string]: unknown } }) => {
       const eventType = event.type;
       const props = ((event as any).properties || event) as Record<string, any>;
 
@@ -280,7 +280,19 @@ export const OpenMemoryPlugin: Plugin = async ({ client, project, $, directory, 
         }
 
         // Updates compactionCount, lastCompactedAt, preserves ACTIVE/IDLE status
-        storage.updateSessionStatus(sessionId, "COMPACTED");
+        // Ensure session is registered
+        let sess = storage.getSession(sessionId);
+        if (!sess) {
+          sess = storage.registerSession({ id: sessionId, agentId: "opencode", status: "ACTIVE" });
+        }
+
+        // Automated Pre-Compaction Checkpoint & ScopedContextPack Injection (G42)
+        try {
+          storage.compactSession({ sessionId, agentId: "opencode" });
+        } catch (compactionErr) {
+          console.warn("[OpenMemory Plugin] Automated pre-compaction checkpoint failed:", compactionErr);
+          storage.updateSessionStatus(sessionId, "COMPACTED");
+        }
 
         // Legacy compaction handoff & evidence generation
         const currentState = storage.getOrInitProjectState();
@@ -320,10 +332,10 @@ export const OpenMemoryPlugin: Plugin = async ({ client, project, $, directory, 
               inProgressTasks.length > 0
                 ? inProgressTasks
                 : [
-                    stageState.approvalRequired
-                      ? `Solicitar aprobación del usuario para pasar a la siguiente fase (${stageState.nextPhase || "FIN"}).`
-                      : `Completar entregables y DoD de la fase ${stageState.currentPhase}.`,
-                  ],
+                  stageState.approvalRequired
+                    ? `Solicitar aprobación del usuario para pasar a la siguiente fase (${stageState.nextPhase || "FIN"}).`
+                    : `Completar entregables y DoD de la fase ${stageState.currentPhase}.`,
+                ],
           },
           "opencode",
           sessionId

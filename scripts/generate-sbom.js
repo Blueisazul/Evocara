@@ -56,6 +56,18 @@ function resolveDependencyTree() {
 
       if (!visited.has(purl)) {
         visited.add(purl);
+        let detectedLicense = 'MIT';
+        try {
+          const depPkgPath = path.join(projectRoot, 'node_modules', depName, 'package.json');
+          if (fs.existsSync(depPkgPath)) {
+            const depPkg = JSON.parse(fs.readFileSync(depPkgPath, 'utf8'));
+            if (typeof depPkg.license === 'string' && depPkg.license.trim()) {
+              detectedLicense = depPkg.license.trim();
+            } else if (depPkg.license && typeof depPkg.license.type === 'string') {
+              detectedLicense = depPkg.license.type.trim();
+            }
+          }
+        } catch (_) {}
         components.push({
           type: 'library',
           name: depName,
@@ -63,7 +75,7 @@ function resolveDependencyTree() {
           purl: purl,
           scope: 'required',
           description: `Runtime dependency: ${depName}`,
-          licenses: [{ license: { id: 'MIT' } }],
+          licenses: [{ license: { id: detectedLicense } }],
         });
       }
 
@@ -89,9 +101,13 @@ function resolveDependencyTree() {
   if (pkg.devDependencies) {
     for (const [devName, devRange] of Object.entries(pkg.devDependencies)) {
       let devVersion = devRange.replace(/[^~0-9.]/, '');
+      let devLicense = 'MIT';
       try {
         const devPkg = JSON.parse(fs.readFileSync(path.join(projectRoot, 'node_modules', devName, 'package.json'), 'utf8'));
         devVersion = devPkg.version || devVersion;
+        if (typeof devPkg.license === 'string' && devPkg.license.trim()) {
+          devLicense = devPkg.license.trim();
+        }
       } catch (_) {}
 
       const devPurl = `pkg:npm/${devName.startsWith('@') ? devName.replace('/', '%2F') : devName}@${devVersion}`;
@@ -104,7 +120,7 @@ function resolveDependencyTree() {
           purl: devPurl,
           scope: 'optional',
           description: `Development dependency / Build tool: ${devName}`,
-          licenses: [{ license: { id: 'MIT' } }],
+          licenses: [{ license: { id: devLicense } }],
         });
       }
     }

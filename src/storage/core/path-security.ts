@@ -12,7 +12,8 @@ export type StorageDomain =
   | "ossEval"
   | "backup"
   | "task"
-  | "session";
+  | "session"
+  | "project";
 
 /**
  * Path Security Violation Error (SEC-001)
@@ -155,6 +156,16 @@ export function validateDomainId(id: string, domain: StorageDomain): string {
     case "session": {
       if (!/^[a-zA-Z0-9_.-]+$/.test(trimmed)) {
         throw new PathSecurityError(`Invalid Session identifier '${trimmed}'. Must contain only alphanumeric, hyphens, dots or underscores.`, "INVALID_SESSION_ID");
+      }
+      return trimmed;
+    }
+
+    case "project": {
+      if (!/^[a-zA-Z0-9_-]+$/.test(trimmed)) {
+        throw new PathSecurityError(`Invalid Project identifier '${trimmed}'. Must contain only alphanumeric, hyphens or underscores.`, "INVALID_PROJECT_ID");
+      }
+      if (trimmed.length > 128) {
+        throw new PathSecurityError(`Project identifier '${trimmed}' exceeds maximum allowed length of 128 characters.`, "ID_TOO_LONG");
       }
       return trimmed;
     }

@@ -1,0 +1,19 @@
+{
+  "mcpServers": {
+    "evocara": {
+      "command": "npx",
+      "args": ["-y", "evocara@1.0.0", "mcp", "--profile=curated", "--prefix=openmemory"],
+      "env": {
+        "OPENMEMORY_STORAGE_BACKEND": "json"
+      },
+      "disabled": false,
+      "autoApprove": [
+        "openmemory_status",
+        "openmemory_query_knowledge",
+        "openmemory_get_adr",
+        "openmemory_get_handoff"
+      ]
+    }
+  }
+}
+

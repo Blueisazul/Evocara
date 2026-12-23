@@ -24,12 +24,12 @@ const pkgPath = path.join(projectRoot, 'package.json');
 const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
 
 console.log('[CHECK 1] Package Identity: ' + pkg.name + '@' + pkg.version);
-const expectedVersion = '0.3.14-rc4';
-if (pkg.version !== expectedVersion) {
-  console.error('FAIL: Expected version ' + expectedVersion + ', found: ' + pkg.version);
+const expectedVersion = pkg.version;
+if (!pkg.version || !pkg.name) {
+  console.error('FAIL: Invalid package.json name or version');
   process.exit(1);
 }
-console.log('  [PASS] package.json version matches ' + expectedVersion);
+console.log('  [PASS] package.json identity validated: ' + pkg.name + '@' + pkg.version);
 
 // Check 2: Dry-run package inspection
 console.log('\n[CHECK 2] Running cross-platform package inspection via npm pack dry-run...');
@@ -126,11 +126,11 @@ try {
   console.log('  Size:', stat.size, 'bytes');
   console.log('  SHA-256:', hash);
 
-  const canonicalRc4Path = path.join(projectRoot, '.work', 'artifacts', 'openmemory-0.3.14-rc4.tgz');
-  if (fs.existsSync(canonicalRc4Path)) {
-    const canonicalHash = crypto.createHash('sha256').update(fs.readFileSync(canonicalRc4Path)).digest('hex');
+  const canonicalCandidatePath = path.join(projectRoot, '.work', 'artifacts', `${pkg.name}-${pkg.version}.tgz`);
+  if (fs.existsSync(canonicalCandidatePath)) {
+    const canonicalHash = crypto.createHash('sha256').update(fs.readFileSync(canonicalCandidatePath)).digest('hex');
     if (hash === canonicalHash) {
-      console.log('  [PASS] Generated tarball hash matches canonical RC4 hash bit-for-bit!');
+      console.log('  [PASS] Generated tarball hash matches canonical artifact hash bit-for-bit!');
     } else {
       console.log('  [NOTE] Hash varies due to OS-specific archive headers (Current: ' + hash + ', Canonical: ' + canonicalHash + ')');
     }
@@ -150,9 +150,9 @@ try {
     };
     fs.writeFileSync(path.join(consumerDir, 'package.json'), JSON.stringify(consumerPkg, null, 2), 'utf8');
 
-    // Install using the generated or canonical tarball
-    const tarballToInstall = fs.existsSync(canonicalRc4Path) ? canonicalRc4Path : generatedTarballPath;
-    console.log('  Installing package from read-only tarball in sandbox: ' + tarballToInstall);
+    // Always install the freshly generated tarball from Check 5 to verify the current build
+    const tarballToInstall = generatedTarballPath;
+    console.log('  Installing package from freshly generated tarball in sandbox: ' + tarballToInstall);
     const installRes = spawnSync('npm', ['install', tarballToInstall, '--no-package-lock'], {
       cwd: consumerDir,
       encoding: 'utf8',
@@ -165,9 +165,9 @@ try {
     }
 
     // Verify installed version
-    const installedPkgJsonPath = path.join(consumerDir, 'node_modules', 'openmemory', 'package.json');
+    const installedPkgJsonPath = path.join(consumerDir, 'node_modules', pkg.name, 'package.json');
     if (!fs.existsSync(installedPkgJsonPath)) {
-      console.error('FAIL: node_modules/openmemory/package.json missing in consumer sandbox');
+      console.error('FAIL: node_modules/' + pkg.name + '/package.json missing in consumer sandbox');
       process.exit(1);
     }
     const installedPkg = JSON.parse(fs.readFileSync(installedPkgJsonPath, 'utf8'));
@@ -175,13 +175,13 @@ try {
       console.error('FAIL: Installed package version mismatch: expected ' + expectedVersion + ', got ' + installedPkg.version);
       process.exit(1);
     }
-    console.log('  [PASS] Sandbox installed package identity: openmemory@' + installedPkg.version);
+    console.log('  [PASS] Sandbox installed package identity: ' + pkg.name + '@' + installedPkg.version);
 
     // Verify runtime exports and MCP tools in consumer context
     const testCode = `
       (async () => {
         const assert = require('assert');
-        const om = require('openmemory');
+        const om = require('${pkg.name}');
         const requiredExports = ['StorageEngine', 'createMCPServer', 'PathSecurityError', 'validateDomainId', 'resolveSecurePath', 'BackupManager'];
         for (const exp of requiredExports) {
           assert(typeof om[exp] !== 'undefined', 'Missing export: ' + exp);
@@ -192,8 +192,8 @@ try {
         const listToolsHandler = mcp._requestHandlers.get('tools/list');
         assert(listToolsHandler, 'MCP server missing tools/list handler');
         const response = await listToolsHandler({ method: 'tools/list' }, {});
-        assert(response.tools && (response.tools.length === 8 || response.tools.length >= 29), 'Expected 8 curated or >= 29 full MCP tools, got: ' + (response.tools ? response.tools.length : 0));
-        console.log('CONSUMER_INTEGRATION_OK');
+        assert(response.tools && response.tools.length === 8, 'Expected exactly 8 curated MCP tools under default profile (ADR-EVO-16), got: ' + (response.tools ? response.tools.length : 0));
+        console.log('CONSUMER_INTEGRATION_OK:' + response.tools.length);
       })().catch(err => {
         console.error(err);
         process.exit(1);
@@ -209,7 +209,9 @@ try {
       console.error('FAIL: Sandbox consumer runtime test failed: ' + (smokeRes.stderr || smokeRes.stdout));
       process.exit(1);
     }
-    console.log('  [PASS] Consumer runtime smoke test verified (all exports + 29 MCP tools loaded).');
+    const toolCountMatch = smokeRes.stdout.match(/CONSUMER_INTEGRATION_OK:(\d+)/);
+    const loadedTools = toolCountMatch ? toolCountMatch[1] : '8';
+    console.log('  [PASS] Consumer runtime smoke test verified (all exports + ' + loadedTools + ' curated MCP tools loaded per ADR-EVO-16).');
   } finally {
     fs.rmSync(consumerDir, { recursive: true, force: true });
   }

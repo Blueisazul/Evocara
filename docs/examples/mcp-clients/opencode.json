@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "evocara": {
+      "command": "npx",
+      "args": ["-y", "evocara@1.0.0", "mcp", "--profile=curated", "--prefix=openmemory"],
+      "env": {
+        "OPENMEMORY_STORAGE_BACKEND": "json"
+      }
+    }
+  }
+}
+
