@@ -33,7 +33,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        # Supported mandatory OS matrix: Linux x64 and Windows x64 (macOS is out of mandatory acceptance scope per AE-010)
+        os: [ubuntu-latest, windows-latest]
         # Node 20 & 22 are active LTS; Node 24 is current runtime (node:sqlite requires >= 22.5.0)
         node-version: [20.x, 22.x, 24.x]
 
@@ -115,11 +116,13 @@ jobs:
           npm ci --prefer-offline
           npm run build
 
-      - name: Verify Release Artifact & Manifest
+      - name: Pack Tarball, Generate SBOM & Manifest, and Verify
         run: |
+          mkdir -p .work/artifacts
+          npm pack --pack-destination .work/artifacts
           node scripts/ci-verify-package.js
-          node scripts/generate-sbom.js --validate
-          node scripts/generate-release-manifest.js --validate
+          node scripts/generate-sbom.js --generate-if-missing && node scripts/generate-sbom.js --validate
+          node scripts/generate-release-manifest.js --generate-if-missing && node scripts/generate-release-manifest.js --validate
 
       - name: Attest Build Provenance (SLSA v0.2 / Sigstore)
         uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2

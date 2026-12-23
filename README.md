@@ -4,7 +4,7 @@
 
 **Evocara** is a clean-room, **local-first**, MIT-licensed persistent memory layer for AI-assisted software development. It operates 100% locally with zero mandatory cloud services, zero external LLM/embedding APIs, and zero telemetry.
 
-Evocara (`v1.0.0` release candidate) preserves **backwards compatibility** with OpenMemory CLI aliases (`evocara` / `openmemory`) and MCP tool prefixes (`evocara_*` / `openmemory_*`).
+Evocara (`v1.0.0`) preserves **backwards compatibility** with OpenMemory CLI aliases (`evocara` / `openmemory`) and MCP tool prefixes (`evocara_*` / `openmemory_*`).
 
 ---
 
@@ -37,7 +37,7 @@ Evocara (`v1.0.0` release candidate) preserves **backwards compatibility** with 
 npm ci
 npm run build
 
-# Run canonical test suites (15 isolated suites)
+# Run canonical test suites (17 isolated suites)
 npm test
 
 # Measure native V8 function coverage (zero external coverage deps)
@@ -46,6 +46,13 @@ npm run test:coverage
 # Verify production dependency security
 npm audit --omit=dev
 ```
+
+### Supported Platforms & System Requirements
+
+- **Supported Platforms (Mandatory CI Matrix):** **Linux (x64)** and **Windows (x64)**.
+- **macOS:** Not part of the mandatory acceptance scope or blocking CI matrix (best-effort compatibility via standard Node.js POSIX APIs).
+- **Runtime:** Node.js `>= 20.0.0` (verified on `20.x`, `22.x`, and `24.x`; opt-in `node:sqlite` backend requires Node.js `>= 22.5.0`).
+- **Offline Operation:** 100% local-first runtime with zero mandatory cloud services, zero external APIs, and zero telemetry. Can be installed offline from a release tarball (`npm install ./evocara-1.0.0.tgz --offline --no-package-lock`).
 
 ### Dual CLI Usage (`evocara` / `openmemory`)
 

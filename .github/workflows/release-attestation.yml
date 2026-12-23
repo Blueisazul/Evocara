@@ -46,7 +46,7 @@ jobs:
       - name: Setup Node.js Runtime
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
-          node-version: '22.15.0'
+          node-version: '22.x'
           cache: 'npm'
 
       - name: Install Pinned Dependencies
@@ -68,15 +68,20 @@ jobs:
           echo "PACKED_TARBALL=.work/artifacts/$TAR_NAME" >> $GITHUB_ENV
           echo "Calculated Tarball: .work/artifacts/$TAR_NAME"
 
-      - name: Verify Release Artifact Integrity & Tar-Slip Defenses
+      - name: Generate SBOM, Release Manifest & Verify Artifact Integrity
         run: |
-          node scripts/verify-candidate-integrity.js "${{ env.PACKED_TARBALL }}"
+          PKG_VER=$(node -p "require('./package.json').version")
+          node scripts/ci-verify-package.js
+          node scripts/generate-sbom.js --generate-if-missing && node scripts/generate-sbom.js --validate
+          node scripts/generate-release-manifest.js --generate-if-missing && node scripts/generate-release-manifest.js --validate
+          node scripts/verify-release-artifact.js --tarball "${{ env.PACKED_TARBALL }}" --manifest ".work/artifacts/evocara-${PKG_VER}-manifest.json"
 
       - name: Generate Cryptographic Checksums Manifest
         run: |
           cd .work/artifacts
-          sha256sum $(basename "${{ env.PACKED_TARBALL }}") > SHA256SUMS
-          sha512sum $(basename "${{ env.PACKED_TARBALL }}") > SHA512SUMS
+          PKG_VER=$(node -p "require('../../package.json').version")
+          sha256sum $(basename "${{ env.PACKED_TARBALL }}") "evocara-${PKG_VER}.cdx.json" "evocara-${PKG_VER}-manifest.json" > SHA256SUMS
+          sha512sum $(basename "${{ env.PACKED_TARBALL }}") "evocara-${PKG_VER}.cdx.json" "evocara-${PKG_VER}-manifest.json" > SHA512SUMS
           cat SHA256SUMS
 
       - name: Verify Checksum Integrity
@@ -116,7 +121,7 @@ jobs:
         run: |
           gh attestation verify "${{ env.PACKED_TARBALL }}" \
             --repo "${{ github.repository }}" \
-            --signer-workflow ".github/workflows/release-attestation.yml"
+            --signer-workflow "${{ github.repository }}/.github/workflows/release-attestation.yml"
 
       - name: Upload Verified Release Artifacts & Cryptographic Proofs
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -124,6 +129,8 @@ jobs:
           name: evocara-verified-release
           path: |
             .work/artifacts/*.tgz
+            .work/artifacts/*.cdx.json
+            .work/artifacts/*-manifest.json
             .work/artifacts/*.sig
             .work/artifacts/*.pem
             .work/artifacts/SHA256SUMS
