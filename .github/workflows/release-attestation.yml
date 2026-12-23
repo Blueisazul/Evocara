@@ -64,7 +64,7 @@ jobs:
       - name: Pack Production Tarball
         run: |
           mkdir -p .work/artifacts
-          TAR_NAME=$(npm pack --pack-destination=.work/artifacts)
+          TAR_NAME=$(npm pack --pack-destination=.work/artifacts | tail -n 1 | tr -d '\r')
           echo "PACKED_TARBALL=.work/artifacts/$TAR_NAME" >> $GITHUB_ENV
           echo "Calculated Tarball: .work/artifacts/$TAR_NAME"
 
